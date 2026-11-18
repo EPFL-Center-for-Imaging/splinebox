@@ -123,7 +123,6 @@ target_img_cam_2.block_until_ready()
 target_spline_mesh = pyvista.MultipleLines(points=np.array(target_coords)).tube(radius=RADIUS, absolute=True)
 target_control_point_mesh = pyvista.PolyData(np.array(target_spline.control_points))
 
-DISTANCE = 3 * IMG_SIZE
 img_plane_cam_1_corners = np.array(
     [IMG_PLANE_CAM_1[0, 0], IMG_PLANE_CAM_1[-1, 0], IMG_PLANE_CAM_1[-1, -1], IMG_PLANE_CAM_1[0, -1]]
 )
