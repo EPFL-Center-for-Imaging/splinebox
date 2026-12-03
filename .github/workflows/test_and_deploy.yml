@@ -54,7 +54,7 @@ jobs:
           SPLINEBOX_TEST_BACKENDS: "${{ matrix.backend }}" 
           # TORCHINDUCTOR_CACHE_DIR: ${{ runner.temp }}/torchinductor
         run: |
-          python -m pytest -n auto --dist=worksteal -x --color=yes --durations=20 tests
+          python -m pytest -n auto --dist=worksteal -x -v --color=yes --durations=20 tests
 
       - name: Upload test results
         if: always()
