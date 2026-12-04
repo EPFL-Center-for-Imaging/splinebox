@@ -49,21 +49,44 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[test-${{ matrix.backend }}]"
 
+      - name: Check available memory
+        run: |
+          free -h
+          nproc
+          df -h
+
       - name: Run test
         env:
           SPLINEBOX_TEST_BACKENDS: "${{ matrix.backend }}" 
+          OMP_NUM_THREADS: 1
+          MKL_NUM_THREADS: 1
+          OPENBLAS_NUM_THREADS: 1
         run: |
-          python -m pytest -n 2 --dist=worksteal -x -v --color=yes --durations=20 tests
+          if [ "${{ matrix.backend }}" = "numpy" ]; then
+            NWORKERS="auto"
+          else
+            NWORKERS=1
+          fi
+          (
+            while true; do
+              echo "===== MEMORY STATUS ====="
+              date -u
+              free -h
+              ps -eo pid,rss,comm --sort=-rss | head -n 15
+              sleep 15
+            done
+          ) &
+          MONITOR_PID=$!
 
-      - name: Upload test results
+          trap 'kill "$MONITOR_PID" 2>/dev/null || true' EXIT
+
+          python -m pytest -n "$NWORKERS" --dist=worksteal -x -v --color=yes --durations=20 tests
+
+      - name: Check memory after tests
         if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-results-${{ matrix.platform }}-py${{ matrix.python-version }}-${{ matrix.backend }}
-          path: test-results.html
-          if-no-files-found: ignore
-          retention-days: 7
-
+        run: |
+          free -h
+          df -h
 
   test-docs:
     name: test-docs py${{ matrix.python-version }}
