@@ -61,11 +61,13 @@ jobs:
           OMP_NUM_THREADS: 1
           MKL_NUM_THREADS: 1
           OPENBLAS_NUM_THREADS: 1
+          NUMEXPR_NUM_THREADS: 1
+          MALLOC_ARENA_MAX: 2
         run: |
           if [ "${{ matrix.backend }}" = "numpy" ]; then
             NWORKERS="auto"
           else
-            NWORKERS=1
+            NWORKERS=0
           fi
           (
             while true; do
