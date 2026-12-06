@@ -21,7 +21,7 @@ def pytest_runtest_teardown(item, nextitem):
         with contextlib.suppress(ImportError):
             import jax
             jax.clear_caches()
-        with contextlib.cuppress(ImportError):
+        with contextlib.suppress(ImportError):
             import torch
             reset = getattr(getattr(torch, "compiler", None), "reset", None)
             if reset is None:

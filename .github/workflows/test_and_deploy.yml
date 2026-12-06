@@ -67,7 +67,7 @@ jobs:
           if [ "${{ matrix.backend }}" = "numpy" ]; then
             NWORKERS="auto"
           else
-            NWORKERS=0
+            NWORKERS=2
           fi
           (
             while true; do
