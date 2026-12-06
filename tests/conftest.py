@@ -1,8 +1,6 @@
 import collections
 import contextlib
-import ctypes
 import functools
-import gc
 import itertools
 import math
 import os
@@ -12,29 +10,6 @@ import pytest
 import splinebox.basis_functions
 import splinebox.spline_curves
 
-_tests_since_clear = 0
-
-def pytest_runtest_teardown(item, nextitem):
-    global _tests_since_clear
-    _tests_since_clear += 1
-    if _tests_since_clear % 500 == 0:
-        with contextlib.suppress(ImportError):
-            import jax
-            jax.clear_caches()
-        with contextlib.suppress(ImportError):
-            import torch
-            reset = getattr(getattr(torch, "compiler", None), "reset", None)
-            if reset is None:
-                reset = getattr(torch._dynamo, "reset", None)
-            if reset is not None:
-                reset()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-    gc.collect()
-
-    # Linux/glibc only: return freed heap pages to the OS.
-    with contextlib.suppress(Exception):
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
 
 ARRAY_BACKENDS_AND_DEVICES = []
 

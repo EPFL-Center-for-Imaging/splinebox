@@ -14,9 +14,6 @@ on:
       - main
   workflow_dispatch:
 
-# permissions:
-#   contents: write
-
 jobs:
   test:
     name: ${{ matrix.platform }} py${{ matrix.python-version }} ${{ matrix.backend }}
@@ -49,46 +46,17 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[test-${{ matrix.backend }}]"
 
-      - name: Check available memory
-        run: |
-          free -h
-          nproc
-          df -h
-
       - name: Run test
         env:
           SPLINEBOX_TEST_BACKENDS: "${{ matrix.backend }}" 
-          OMP_NUM_THREADS: 1
-          MKL_NUM_THREADS: 1
-          OPENBLAS_NUM_THREADS: 1
-          NUMEXPR_NUM_THREADS: 1
-          MALLOC_ARENA_MAX: 2
         run: |
           if [ "${{ matrix.backend }}" = "numpy" ]; then
             NWORKERS="auto"
           else
-            NWORKERS=2
+            NWORKERS=0
           fi
-          (
-            while true; do
-              echo "===== MEMORY STATUS ====="
-              date -u
-              free -h
-              ps -eo pid,rss,comm --sort=-rss | head -n 15
-              sleep 15
-            done
-          ) &
-          MONITOR_PID=$!
-
-          trap 'kill "$MONITOR_PID" 2>/dev/null || true' EXIT
 
           python -m pytest -n "$NWORKERS" --dist=worksteal -x -v --color=yes --durations=20 tests
-
-      - name: Check memory after tests
-        if: always()
-        run: |
-          free -h
-          df -h
 
   test-docs:
     name: test-docs py${{ matrix.python-version }}
@@ -153,9 +121,9 @@ jobs:
     runs-on: ubuntu-latest
     if: contains(github.ref, 'tags')
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v7
         with:
           python-version: "3.x"
       - name: Install dependencies
