@@ -242,14 +242,21 @@ def M(request):
     return request.param
 
 
-@pytest.fixture(params=[True, False], ids=["closed", "open"])
-def closed(request):
+@pytest.fixture(params=[
+    pytest.param((True, None), id="closed"),
+    pytest.param((False, None), id="open-default padding"),
+    pytest.param((False, splinebox.spline_curves.padding_function), id="open-padding function"),
+])
+def closed_and_padding(request):
     return request.param
 
+@pytest.fixture
+def closed(closed_and_padding):
+    return closed_and_padding[0]
 
-@pytest.fixture(params=[None, splinebox.spline_curves.padding_function])
-def padding_function(request):
-    return request.param
+@pytest.fixture
+def padding_function(closed_and_padding):
+    return closed_and_padding[1]
 
 
 @pytest.fixture
@@ -395,6 +402,12 @@ def control_point_gen_3D(as_xp_array, dtype):
 
 
 @pytest.fixture
+def control_point_gen_3D_float64(as_xp_array, xp):
+    rng = np.random.default_rng(seed=7755)
+    return functools.partial(_control_point_gen, _ndim=3, _as_xp_array=as_xp_array, _dtype=xp.float64, _rng=rng)
+
+
+@pytest.fixture
 def knot_gen(codomain_dimensionality, as_xp_array, dtype):
     rng = np.random.default_rng(seed=2657)
 
@@ -466,6 +479,11 @@ def initialise_3D_spline_curve(is_hermite_spline, control_point_gen_3D):
 
 
 @pytest.fixture
+def initialise_3D_float64_spline_curve(is_hermite_spline, control_point_gen_3D_float64):
+    return functools.partial(_initialise_spline_curve, control_point_gen=control_point_gen_3D_float64)
+
+
+@pytest.fixture
 def initialised_spline_curve(spline_curve, initialise_spline_curve):
     return initialise_spline_curve(spline_curve)
 
@@ -483,6 +501,11 @@ def initialised_2D_spline_curve(spline_curve, initialise_2D_spline_curve):
 @pytest.fixture
 def initialised_3D_spline_curve(spline_curve, initialise_3D_spline_curve):
     return initialise_3D_spline_curve(spline_curve)
+
+
+@pytest.fixture
+def initialised_3D_float64_spline_curve(spline_curve, initialise_3D_float64_spline_curve):
+    return initialise_3D_float64_spline_curve(spline_curve)
 
 
 @pytest.fixture

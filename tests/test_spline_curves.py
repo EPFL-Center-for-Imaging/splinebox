@@ -1199,20 +1199,23 @@ def test_moving_frame_unsorted(frame, as_xp_array, xp):
     assert xp.allclose(sorted_frame[xp.argsort(sort_indices)], unsorted_frame)
 
 
-def test_mesh(initialised_spline_curve, radius, step_t, step_angle, mesh_type, cap_ends, frame, xp, request):
-    spline = initialised_spline_curve
+def test_mesh_fails_for_dimensions_other_than_3(closed):
+    spline = splinebox.spline_curves.Spline(M=5, basis_function=splinebox.basis_functions.B3(), closed=closed)
+    n_control_points = 5 if closed else 7
+    for dim in [1, 2, 4]:
+        spline.control_points = np.random.rand(n_control_points, dim)
+        with pytest.raises(RuntimeError):
+            spline.mesh()
 
-    if not array_api_compat.is_numpy_namespace(xp) and spline.ndim == 3:
+
+def test_mesh(initialised_3D_float64_spline_curve, radius, step_t, step_angle, mesh_type, cap_ends, frame, xp, request):
+    if not array_api_compat.is_numpy_namespace(xp):
         # Currently only implemented for numpy
         request.node.add_marker(pytest.mark.xfail)
 
-    if spline.ndim != 3:
-        # mesh is only implemented for splines in 3D
-        with pytest.raises(RuntimeError):
-            spline.mesh(
-                radius=radius, step_t=step_t, step_angle=step_angle, mesh_type=mesh_type, cap_ends=cap_ends, frame=frame
-            )
-    elif radius is not None and frame == "frenet" and isinstance(spline.basis_function, splinebox.basis_functions.B1):
+    spline = initialised_3D_float64_spline_curve
+
+    if radius is not None and frame == "frenet" and isinstance(spline.basis_function, splinebox.basis_functions.B1):
         # The Frenet frame is not defined because the second derivative of B1 is zero everywhere.
         with pytest.raises(RuntimeError):
             spline.mesh(
