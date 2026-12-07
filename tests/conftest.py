@@ -4,65 +4,81 @@ import functools
 import itertools
 import math
 import os
+import warnings
 
 import array_api_compat
+import numpy as np
 import pytest
 import splinebox.basis_functions
 import splinebox.spline_curves
 
-
-ARRAY_BACKENDS_AND_DEVICES = []
-
-# NumPy
-with contextlib.suppress(ImportError):
-
-    import array_api_compat.numpy as np
-
-    ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((np, "cpu"), id="numpy-cpu"))
-
-# PyTorch
-with contextlib.suppress(ImportError):
-
-    import array_api_compat.torch as torch
-    import torch as _torch
-
-    ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((torch, torch.device("cpu")), id="torch-cpu"))
-
-    if _torch.cuda.is_available():
-        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((torch, torch.device("cuda", index=0)), id="torch-cuda"))
-
-# JAX
-with contextlib.suppress(ImportError):
-
-    import jax
-    import jax.numpy
-
-    # Enable 64-bit floats so that jax matches the float64 semantics of the
-    # other array backends (jax silently truncates float64 data otherwise).
-    jax.config.update("jax_enable_x64", True)
-
-    jax.config.update("jax_default_matmul_precision", "highest")
-
-    ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((jax.numpy, jax.devices("cpu")[0]), id="jax-cpu"))
-
-    if any(device.platform == "gpu" for device in jax.devices()):
-        gpus = jax.devices("gpu")
-        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((jax.numpy, gpus[0]), id="jax-gpu"))
-
 # Optionally restrict the tests to a subset of the array backends when running pytest,
 # e.g. `SPLINEBOX_TEST_BACKENDS=numpy,jax pytest -v`.
 # If the variable is not set, all installed backends are used.
-_selected_backends = os.environ.get("SPLINEBOX_TEST_BACKENDS")
-if _selected_backends:
-    wanted = {backend.strip().lower() for backend in _selected_backends.split(",")}
-    ARRAY_BACKENDS_AND_DEVICES = [
-        param for param in ARRAY_BACKENDS_AND_DEVICES if (param.id or "").split("-")[0] in wanted
-    ]
-    if not ARRAY_BACKENDS_AND_DEVICES:
-        raise RuntimeError(
-            f"SPLINEBOX_TEST_BACKENDS={_selected_backends!r} did not match any installed array backend. "
-            f"Install the missing optional dependency, e.g. `pip install -e \".[test-torch]\"`."
-        )
+_selected_backends = {
+    backend.strip().lower()
+    for backend in os.environ.get("SPLINEBOX_TEST_BACKENDS", "numpy,torch,jax").split(",")
+}
+
+unknown_backends = _selected_backends - {"numpy", "torch", "jax"}
+if unknown_backends:
+    raise ValueError(f"Unknown array backends: {unknown_backends}")
+
+    # Use all installed backends
+    _selected_backends = []
+    with contextlib.suppress(ImportError):
+        import array_api_compat.numpy as np
+        _selected_backends.append("numpy")
+    with contextlib.suppress(ImportError):
+        import array_api_compat.torch as torch
+        _selected_backends.append("torch")
+    with contextlib.suppress(ImportError):
+        import jax
+        _selected_backends.append("jax")
+
+ARRAY_BACKENDS_AND_DEVICES = []
+
+if "numpy" in _selected_backends:
+    try:
+        import array_api_compat.numpy as np
+        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((np, "cpu"), id="numpy-cpu"))
+    except ModuleNotFoundError:
+        warnings.warn("NumPy not installed.", stacklevel=1)
+
+
+if "torch" in _selected_backends:
+    try:
+        import array_api_compat.torch as torch
+        import torch as _torch
+
+        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((torch, torch.device("cpu")), id="torch-cpu"))
+
+        if _torch.cuda.is_available():
+            ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((torch, torch.device("cuda", index=0)), id="torch-cuda"))
+    except ModuleNotFoundError:
+        warnings.warn("torch not installed.", stacklevel=1)
+
+if "jax" in _selected_backends:
+    try:
+        import jax
+        import jax.numpy
+
+        # Enable 64-bit floats so that jax matches the float64 semantics of the
+        # other array backends (jax silently truncates float64 data otherwise).
+        jax.config.update("jax_enable_x64", True)
+
+        jax.config.update("jax_default_matmul_precision", "highest")
+
+        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((jax.numpy, jax.devices("cpu")[0]), id="jax-cpu"))
+
+        if any(device.platform == "gpu" for device in jax.devices()):
+            gpus = jax.devices("gpu")
+            ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((jax.numpy, gpus[0]), id="jax-gpu"))
+    except ModuleNotFoundError:
+        warnings.warn("jax not installed.", stacklevel=1)
+
+if len(ARRAY_BACKENDS_AND_DEVICES) == 0:
+    raise RuntimeError(f"None of the selected array backends ({_selected_backends}) are installed.")
 
 NON_HERMITE_BASIS_FUNCTIONS = [
     pytest.param((splinebox.basis_functions.B1, {}), id="B1"),
