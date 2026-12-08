@@ -51,7 +51,7 @@ jobs:
           SPLINEBOX_TEST_BACKENDS: "${{ matrix.backend }}" 
           NWORKERS: ""
         run: |
-          python -m pytest -n "${{ matrix.backend == 'numpy' && 'auto' || '3' }}" --dist=worksteal -x -v --color=yes --durations=20 tests
+          python -m pytest -n "${{ matrix.backend == 'numpy' && 'auto' || '4' }}" --dist=worksteal -x -v --color=yes --durations=20 tests
 
   test-docs:
     name: test-docs py${{ matrix.python-version }}
