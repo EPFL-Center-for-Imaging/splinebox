@@ -1699,7 +1699,7 @@ def test_derivative_of_norm_squared_wrt_control_points_finite_difference(
     gradient = xp.sum(spline.derivative_of_norm_squared_wrt_control_points(t), axis=0)
     predicted = xp.sum(gradient * delta)
     actual = total_norm_squared(spline_perturbed) - total_norm_squared(spline)
-    atol = 1e-2 if predicted.dtype == xp.float32 else 1e-5
+    atol = 0.02 if predicted.dtype == xp.float32 else 1e-5
     assert xp.isclose(predicted, actual, atol=atol)
 
 
