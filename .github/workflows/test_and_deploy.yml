@@ -20,12 +20,13 @@ env:
 
 jobs:
 
-  generate-version_list:
+  generate-version-lists:
     runs-on: ubuntu-latest
     outputs:
-      versions: ${{ steps.set-versions.outputs.versions }}
+      all-versions: ${{ steps.set-versions.outputs.all-versions }}
+      min-max-versions: ${{ steps.set-versions.outputs.min-max-versions }}
     steps:
-      - id: set-versions
+      - id: all-versions
         run: |
           MIN=${{ env.MIN_PYTHON_VERSION }}
           MAX=${{ env.MAX_PYTHON_VERSION }}
@@ -38,15 +39,28 @@ jobs:
           ]))
           ")
 
-          echo "versions=$VERSIONS" >> "$GITHUB_OUTPUT"
+          echo "all-versions=$VERSIONS" >> "$GITHUB_OUTPUT"
+      - id: min-max-versions
+        run: |
+          MIN=${{ env.MIN_PYTHON_VERSION }}
+          MAX=${{ env.MAX_PYTHON_VERSION }}
+
+          VERSIONS=$(python -c "
+          minor_min = int('$MIN'.split('.')[1])
+          minor_max = int('$MAX'.split('.')[1])
+          print(__import__('json').dumps([MIN, MAX]))
+          ")
+
+          echo "min-max-versions=$VERSIONS" >> "$GITHUB_OUTPUT"
 
   test-python-versions:
     name: ubuntu-latest py${{ matrix.python-version }} ${{ matrix.backend }}
     runs-on: ubuntu-latest
+    needs: [generate-version-lists]
     strategy:
       fail-fast: false
       matrix:
-        python-version: ${{ fromJSON(needs.generate-matrix.outputs.versions) }}
+        python-version: ${{ fromJSON(needs.generate-version-lists.outputs.all-versions) }}
         backend: [numpy, torch, jax]
 
     steps:
@@ -76,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["${{ env.MIN_PYTHON_VERSION }}", "${{ env.MAX_PYTHON_VERSION }}"]
+        python-version: ${{ fromJSON(needs.generate-version-lists.outputs.min-max-versions) }}
         backend: [numpy, torch, jax]
 
     steps:
@@ -112,7 +126,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["${{ env.MIN_PYTHON_VERSION }}", "${{ env.MAX_PYTHON_VERSION }}"]
+        python-version: ${{ fromJSON(needs.generate-version-lists.outputs.min-max-versions) }}
         backend: [numpy, torch, jax]
 
     steps:
@@ -138,11 +152,11 @@ jobs:
   test-docs:
     name: test-docs py${{ matrix.python-version }}
     runs-on: ubuntu-latest
-    needs: [test-python-version,test-windows,test-macos]
+    needs: [generate-version-lists, test-python-versions, test-windows, test-macos]
     strategy:
       fail-fast: false
       matrix:
-        python-version: ${{ fromJSON(needs.generate-matrix.outputs.versions) }}
+        python-version: ${{ fromJSON(needs.generate-version-lists.outputs.all-versions) }}
 
     steps:
       - uses: actions/checkout@v7
