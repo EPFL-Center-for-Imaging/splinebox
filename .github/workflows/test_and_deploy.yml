@@ -84,7 +84,7 @@ jobs:
   test-windows:
     name: windows-latest py${{ matrix.python-version }} ${{ matrix.backend }}
     runs-on: windows-latest
-    needs: [test-python-versions]
+    needs: [generate-version-lists, test-python-versions]
     strategy:
       fail-fast: false
       matrix:
@@ -120,7 +120,7 @@ jobs:
   test-macos:
     name: macos-latest py${{ matrix.python-version }} ${{ matrix.backend }}
     runs-on: macos-latest
-    needs: [test-python-versions]
+    needs: [generate-version-lists, test-python-versions]
     strategy:
       fail-fast: false
       matrix:
@@ -205,7 +205,7 @@ jobs:
     # this will run when you have tagged a commit, starting with "v*"
     # and requires that you have put your twine API key in your
     # github secrets (see readme for details)
-    needs: [test-python-versions,test-windows,test-macos,test-docs]
+    needs: [test-python-versions, test-windows, test-macos, test-docs]
     runs-on: ubuntu-latest
     if: contains(github.ref, 'tags')
     steps:
