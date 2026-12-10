@@ -23,8 +23,8 @@ jobs:
   generate-version-lists:
     runs-on: ubuntu-latest
     outputs:
-      all-versions: ${{ steps.set-versions.outputs.all-versions }}
-      min-max-versions: ${{ steps.set-versions.outputs.min-max-versions }}
+      all-versions: ${{ steps.all-versions.outputs.all-versions }}
+      min-max-versions: ${{ steps.min-max-versions.outputs.min-max-versions }}
     steps:
       - id: all-versions
         run: |
