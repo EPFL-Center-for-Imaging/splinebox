@@ -46,9 +46,7 @@ jobs:
           MAX=${{ env.MAX_PYTHON_VERSION }}
 
           VERSIONS=$(python -c "
-          minor_min = int('$MIN'.split('.')[1])
-          minor_max = int('$MAX'.split('.')[1])
-          print(__import__('json').dumps([MIN, MAX]))
+          print(__import__('json').dumps(['$MIN', '$MAX']))
           ")
 
           echo "min-max-versions=$VERSIONS" >> "$GITHUB_OUTPUT"
