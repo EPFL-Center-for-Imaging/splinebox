@@ -14,16 +14,69 @@ on:
       - main
   workflow_dispatch:
 
+env:
+  MIN_PYTHON_VERSION: "3.10"
+  MAX_PYTHON_VERSION: "3.15"
+
 jobs:
-  test:
-    name: ${{ matrix.platform }} py${{ matrix.python-version }} ${{ matrix.backend }}
-    runs-on: ${{ matrix.platform }}
+
+  generate-version_list:
+    runs-on: ubuntu-latest
+    outputs:
+      versions: ${{ steps.set-versions.outputs.versions }}
+    steps:
+      - id: set-versions
+        run: |
+          MIN=${{ env.MIN_PYTHON_VERSION }}
+          MAX=${{ env.MAX_PYTHON_VERSION }}
+
+          VERSIONS=$(python -c "
+          minor_min = int('$MIN'.split('.')[1])
+          minor_max = int('$MAX'.split('.')[1])
+          print(__import__('json').dumps([
+              f'3.{v}' for v in range(minor_min, minor_max + 1)
+          ]))
+          ")
+
+          echo "versions=$VERSIONS" >> "$GITHUB_OUTPUT"
+
+  test-python-versions:
+    name: ubuntu-latest py${{ matrix.python-version }} ${{ matrix.backend }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        platform: [ubuntu-latest, windows-latest, macos-latest]
-        # python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
-        python-version: ['3.10', '3.15']
+        python-version: ${{ fromJSON(needs.generate-matrix.outputs.versions) }}
+        backend: [numpy, torch, jax]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test-${{ matrix.backend }}]"
+
+      - name: Run test
+        env:
+          SPLINEBOX_TEST_BACKENDS: "${{ matrix.backend }}" 
+        run: |
+          python -m pytest -n 4 --dist=worksteal -x -v --color=yes --durations=20 tests
+
+  test-windows:
+    name: windows-latest py${{ matrix.python-version }} ${{ matrix.backend }}
+    runs-on: windows-latest
+    needs: [test-python-versions]
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: [${{ env.MIN_PYTHON_VERSION }}, ${{ env.MAX_PYTHON_VERSION }}]
         backend: [numpy, torch, jax]
 
     steps:
@@ -49,18 +102,47 @@ jobs:
       - name: Run test
         env:
           SPLINEBOX_TEST_BACKENDS: "${{ matrix.backend }}" 
-          NWORKERS: ""
         run: |
-          python -m pytest -n "${{ matrix.backend == 'numpy' && 'auto' || '4' }}" --dist=worksteal -x -v --color=yes --durations=20 tests
+          python -m pytest -n 4 --dist=worksteal -x -v --color=yes --durations=20 tests
+
+  test-macos:
+    name: macos-latest py${{ matrix.python-version }} ${{ matrix.backend }}
+    runs-on: macos-latest
+    needs: [test-python-versions]
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: [${{ env.MIN_PYTHON_VERSION }}, ${{ env.MAX_PYTHON_VERSION }}]
+        backend: [numpy, torch, jax]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test-${{ matrix.backend }}]"
+
+      - name: Run test
+        env:
+          SPLINEBOX_TEST_BACKENDS: "${{ matrix.backend }}" 
+        run: |
+          python -m pytest -n 4 --dist=worksteal -x -v --color=yes --durations=20 tests
 
   test-docs:
     name: test-docs py${{ matrix.python-version }}
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: [test-python-version,test-windows,test-macos]
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+        python-version: ${{ fromJSON(needs.generate-matrix.outputs.versions) }}
 
     steps:
       - uses: actions/checkout@v7
@@ -83,15 +165,14 @@ jobs:
   compute-coverage:
     name: compute-coverage
     runs-on: ubuntu-latest
-    needs: [test]
 
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: 3.15
+          python-version: ${{ env.MAX_PYTHON_VERSION }}
 
       - name: Install dependencies
         run: |
@@ -112,7 +193,7 @@ jobs:
     # this will run when you have tagged a commit, starting with "v*"
     # and requires that you have put your twine API key in your
     # github secrets (see readme for details)
-    needs: [test,test-docs]
+    needs: [test-python-versions,test-windows,test-macos,test-docs]
     runs-on: ubuntu-latest
     if: contains(github.ref, 'tags')
     steps:
