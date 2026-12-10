@@ -76,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: [${{ env.MIN_PYTHON_VERSION }}, ${{ env.MAX_PYTHON_VERSION }}]
+        python-version: ["${{ env.MIN_PYTHON_VERSION }}", "${{ env.MAX_PYTHON_VERSION }}"]
         backend: [numpy, torch, jax]
 
     steps:
@@ -112,7 +112,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: [${{ env.MIN_PYTHON_VERSION }}, ${{ env.MAX_PYTHON_VERSION }}]
+        python-version: ["${{ env.MIN_PYTHON_VERSION }}", "${{ env.MAX_PYTHON_VERSION }}"]
         backend: [numpy, torch, jax]
 
     steps:
