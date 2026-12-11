@@ -3,49 +3,82 @@ import contextlib
 import functools
 import itertools
 import math
+import os
+import warnings
 
 import array_api_compat
+import numpy as np
 import pytest
 import splinebox.basis_functions
 import splinebox.spline_curves
 
+# Optionally restrict the tests to a subset of the array backends when running pytest,
+# e.g. `SPLINEBOX_TEST_BACKENDS=numpy,jax pytest -v`.
+# If the variable is not set, all installed backends are used.
+_selected_backends = {
+    backend.strip().lower()
+    for backend in os.environ.get("SPLINEBOX_TEST_BACKENDS", "numpy,torch,jax").split(",")
+}
+
+unknown_backends = _selected_backends - {"numpy", "torch", "jax"}
+if unknown_backends:
+    raise ValueError(f"Unknown array backends: {unknown_backends}")
+
+    # Use all installed backends
+    _selected_backends = []
+    with contextlib.suppress(ImportError):
+        import array_api_compat.numpy as np
+        _selected_backends.append("numpy")
+    with contextlib.suppress(ImportError):
+        import array_api_compat.torch as torch
+        _selected_backends.append("torch")
+    with contextlib.suppress(ImportError):
+        import jax
+        _selected_backends.append("jax")
+
 ARRAY_BACKENDS_AND_DEVICES = []
 
-# NumPy
-with contextlib.suppress(ImportError):
+if "numpy" in _selected_backends:
+    try:
+        import array_api_compat.numpy as np
+        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((np, "cpu"), id="numpy-cpu"))
+    except ModuleNotFoundError:
+        warnings.warn("NumPy not installed.", stacklevel=1)
 
-    import array_api_compat.numpy as np
 
-    ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((np, "cpu"), id="numpy-cpu"))
+if "torch" in _selected_backends:
+    try:
+        import array_api_compat.torch as torch
+        import torch as _torch
 
-# PyTorch
-with contextlib.suppress(ImportError):
+        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((torch, torch.device("cpu")), id="torch-cpu"))
 
-    import array_api_compat.torch as torch
-    import torch as _torch
+        if _torch.cuda.is_available():
+            ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((torch, torch.device("cuda", index=0)), id="torch-cuda"))
+    except ModuleNotFoundError:
+        warnings.warn("torch not installed.", stacklevel=1)
 
-    ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((torch, torch.device("cpu")), id="torch-cpu"))
+if "jax" in _selected_backends:
+    try:
+        import jax
+        import jax.numpy
 
-    if _torch.cuda.is_available():
-        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((torch, torch.device("cuda", index=0)), id="torch-cuda"))
+        # Enable 64-bit floats so that jax matches the float64 semantics of the
+        # other array backends (jax silently truncates float64 data otherwise).
+        jax.config.update("jax_enable_x64", True)
 
-# JAX
-with contextlib.suppress(ImportError):
+        jax.config.update("jax_default_matmul_precision", "highest")
 
-    import jax
-    import jax.numpy
+        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((jax.numpy, jax.devices("cpu")[0]), id="jax-cpu"))
 
-    # Enable 64-bit floats so that jax matches the float64 semantics of the
-    # other array backends (jax silently truncates float64 data otherwise).
-    jax.config.update("jax_enable_x64", True)
+        if any(device.platform == "gpu" for device in jax.devices()):
+            gpus = jax.devices("gpu")
+            ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((jax.numpy, gpus[0]), id="jax-gpu"))
+    except ModuleNotFoundError:
+        warnings.warn("jax not installed.", stacklevel=1)
 
-    jax.config.update("jax_default_matmul_precision", "highest")
-
-    ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((jax.numpy, jax.devices("cpu")[0]), id="jax-cpu"))
-
-    if any(device.platform == "gpu" for device in jax.devices()):
-        gpus = jax.devices("gpu")
-        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((jax.numpy, gpus[0]), id="jax-gpu"))
+if len(ARRAY_BACKENDS_AND_DEVICES) == 0:
+    raise RuntimeError(f"None of the selected array backends ({_selected_backends}) are installed.")
 
 NON_HERMITE_BASIS_FUNCTIONS = [
     pytest.param((splinebox.basis_functions.B1, {}), id="B1"),
@@ -209,14 +242,21 @@ def M(request):
     return request.param
 
 
-@pytest.fixture(params=[True, False], ids=["closed", "open"])
-def closed(request):
+@pytest.fixture(params=[
+    pytest.param((True, None), id="closed"),
+    pytest.param((False, None), id="open-default padding"),
+    pytest.param((False, splinebox.spline_curves.padding_function), id="open-padding function"),
+])
+def closed_and_padding(request):
     return request.param
 
+@pytest.fixture
+def closed(closed_and_padding):
+    return closed_and_padding[0]
 
-@pytest.fixture(params=[None, splinebox.spline_curves.padding_function])
-def padding_function(request):
-    return request.param
+@pytest.fixture
+def padding_function(closed_and_padding):
+    return closed_and_padding[1]
 
 
 @pytest.fixture
@@ -362,6 +402,12 @@ def control_point_gen_3D(as_xp_array, dtype):
 
 
 @pytest.fixture
+def control_point_gen_3D_float64(as_xp_array, xp):
+    rng = np.random.default_rng(seed=7755)
+    return functools.partial(_control_point_gen, _ndim=3, _as_xp_array=as_xp_array, _dtype=xp.float64, _rng=rng)
+
+
+@pytest.fixture
 def knot_gen(codomain_dimensionality, as_xp_array, dtype):
     rng = np.random.default_rng(seed=2657)
 
@@ -433,6 +479,11 @@ def initialise_3D_spline_curve(is_hermite_spline, control_point_gen_3D):
 
 
 @pytest.fixture
+def initialise_3D_float64_spline_curve(is_hermite_spline, control_point_gen_3D_float64):
+    return functools.partial(_initialise_spline_curve, control_point_gen=control_point_gen_3D_float64)
+
+
+@pytest.fixture
 def initialised_spline_curve(spline_curve, initialise_spline_curve):
     return initialise_spline_curve(spline_curve)
 
@@ -450,6 +501,11 @@ def initialised_2D_spline_curve(spline_curve, initialise_2D_spline_curve):
 @pytest.fixture
 def initialised_3D_spline_curve(spline_curve, initialise_3D_spline_curve):
     return initialise_3D_spline_curve(spline_curve)
+
+
+@pytest.fixture
+def initialised_3D_float64_spline_curve(spline_curve, initialise_3D_float64_spline_curve):
+    return initialise_3D_float64_spline_curve(spline_curve)
 
 
 @pytest.fixture
