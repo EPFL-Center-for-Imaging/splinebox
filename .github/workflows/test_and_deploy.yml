@@ -14,43 +14,189 @@ on:
       - main
   workflow_dispatch:
 
-permissions:
-  contents: write
+env:
+  MIN_PYTHON_VERSION: "3.10"
+  MAX_PYTHON_VERSION: "3.15"
 
 jobs:
-  test:
-    name: ${{ matrix.platform }} py${{ matrix.python-version }}
-    runs-on: ${{ matrix.platform }}
+
+  generate-version-lists:
+    runs-on: ubuntu-latest
+    outputs:
+      all-versions: ${{ steps.all-versions.outputs.all-versions }}
+      min-max-versions: ${{ steps.min-max-versions.outputs.min-max-versions }}
+    steps:
+      - id: all-versions
+        run: |
+          MIN=${{ env.MIN_PYTHON_VERSION }}
+          MAX=${{ env.MAX_PYTHON_VERSION }}
+
+          VERSIONS=$(python -c "
+          minor_min = int('$MIN'.split('.')[1])
+          minor_max = int('$MAX'.split('.')[1])
+          print(__import__('json').dumps([
+              f'3.{v}' for v in range(minor_min, minor_max + 1)
+          ]))
+          ")
+
+          echo "all-versions=$VERSIONS" >> "$GITHUB_OUTPUT"
+      - id: min-max-versions
+        run: |
+          MIN=${{ env.MIN_PYTHON_VERSION }}
+          MAX=${{ env.MAX_PYTHON_VERSION }}
+
+          VERSIONS=$(python -c "
+          print(__import__('json').dumps(['$MIN', '$MAX']))
+          ")
+
+          echo "min-max-versions=$VERSIONS" >> "$GITHUB_OUTPUT"
+
+  test-python-versions:
+    name: ubuntu-latest py${{ matrix.python-version }} ${{ matrix.backend }}
+    runs-on: ubuntu-latest
+    needs: [generate-version-lists]
     strategy:
+      fail-fast: false
       matrix:
-        platform: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ['3.9', '3.10', '3.11', '3.12', '3.13']
+        python-version: ${{ fromJSON(needs.generate-version-lists.outputs.all-versions) }}
+        backend: [numpy, torch, jax]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
 
-      # note: if you need dependencies from conda, considering using
-      # setup-miniconda: https://github.com/conda-incubator/setup-miniconda
-      # and
-      # tox-conda: https://github.com/tox-dev/tox-conda
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install setuptools tox tox-gh-actions
+          python -m pip install -e ".[test-${{ matrix.backend }}]"
 
-      # this runs the platform-specific tests declared in tox.ini
-      - name: Test with tox
-        run: python -m tox
+      - name: Run test
         env:
-          PLATFORM: ${{ matrix.platform }}
+          SPLINEBOX_TEST_BACKENDS: "${{ matrix.backend }}" 
+        run: |
+          python -m pytest -n 4 --dist=worksteal -x --color=yes --durations=20 tests
+
+  test-windows:
+    name: windows-latest py${{ matrix.python-version }} ${{ matrix.backend }}
+    runs-on: windows-latest
+    needs: [generate-version-lists, test-python-versions]
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(needs.generate-version-lists.outputs.min-max-versions) }}
+        backend: [numpy, torch, jax]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Set up MSVC
+        if: runner.os == 'Windows' && matrix.backend == 'torch'
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test-${{ matrix.backend }}]"
+
+      - name: Run test
+        env:
+          SPLINEBOX_TEST_BACKENDS: "${{ matrix.backend }}" 
+        run: |
+          python -m pytest -n 4 --dist=worksteal -x --color=yes --durations=20 tests
+
+  test-macos:
+    name: macos-latest py${{ matrix.python-version }} ${{ matrix.backend }}
+    runs-on: macos-latest
+    needs: [generate-version-lists, test-python-versions]
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(needs.generate-version-lists.outputs.min-max-versions) }}
+        backend: [numpy, torch, jax]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test-${{ matrix.backend }}]"
+
+      - name: Run test
+        env:
+          SPLINEBOX_TEST_BACKENDS: "${{ matrix.backend }}" 
+        run: |
+          python -m pytest -n 4 --dist=worksteal -x --color=yes --durations=20 tests
+
+  test-docs:
+    name: test-docs py${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    needs: [generate-version-lists, test-python-versions, test-windows, test-macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(needs.generate-version-lists.outputs.all-versions) }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test,examples]"
+
+      - name: Run test
+        run: |
+          python -m pytest -n auto --dist=worksteal -x --color=yes --doctest-modules src
+
+
+  compute-coverage:
+    name: compute-coverage
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.MAX_PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test,test-torch,test-jax]"
+
+      - name: Run test
+        run: |
+          python -m pytest -n 0 --dist=worksteal --cov=splinebox --cov-report=xml -x tests
 
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@v7
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
           slug: EPFL-Center-for-Imaging/splinebox
@@ -59,13 +205,13 @@ jobs:
     # this will run when you have tagged a commit, starting with "v*"
     # and requires that you have put your twine API key in your
     # github secrets (see readme for details)
-    needs: [test]
+    needs: [test-python-versions, test-windows, test-macos, test-docs]
     runs-on: ubuntu-latest
     if: contains(github.ref, 'tags')
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v7
         with:
           python-version: "3.x"
       - name: Install dependencies
