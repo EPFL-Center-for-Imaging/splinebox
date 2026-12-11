@@ -5,6 +5,7 @@ import array_api_compat
 import numpy as np
 import pytest
 import scipy
+import scipy.integrate
 import splinebox
 
 
@@ -665,6 +666,35 @@ def test_curvilinear_reparametrisation_energy_user_c(as_xp_array, xp, device, re
     val = spline.curvilinear_reparametrisation_energy(c=c)
 
     assert np.isclose(val, expected_val)
+
+
+def test_curvilinear_reparametrisation_energy_gauss_legendre():
+    rng = np.random.default_rng(0)
+    basis_functions = [
+        splinebox.B1(),
+        splinebox.B2(),
+        splinebox.B3(),
+        splinebox.Exponential(M=6),
+        splinebox.CatmullRom(),
+    ]
+    for basis_function in basis_functions:
+        for closed in (False, True):
+            spline = splinebox.Spline(M=6, basis_function=basis_function, closed=closed)
+            n_control_points = 6 if closed else 6 + 2 * (math.ceil(basis_function.support / 2) - 1)
+            spline.control_points = rng.random((n_control_points, 2)) * 100
+            c = 1.5
+            upper_limit = spline.M if closed else spline.M - 1
+            expected = scipy.integrate.quad(
+                lambda t, spline, c: (np.linalg.norm(np.nan_to_num(spline(t, derivative=1))) ** 2 - c) ** 2,
+                0,
+                upper_limit,
+                args=(spline, c),
+                epsabs=1e-8,
+                epsrel=1e-10,
+                limit=200,
+            )[0]
+            actual = spline.curvilinear_reparametrisation_energy(c=c)
+            assert np.isclose(actual, expected, rtol=1e-8)
 
 
 def test_curvilinear_reparametrisation_energy_translation(

@@ -14,27 +14,12 @@ import warnings
 import array_api_compat
 import numba
 import numpy as np
-import scipy.integrate
+import scipy
 
 import splinebox.basis_functions
 from splinebox.basis_functions import _item_set
 
-GAUSS_LEGENDRE_QUADRATURE_POINTS = np.array(
-    [
-        -np.sqrt(3 / 7 + 2 / 7 * np.sqrt(6 / 5)),
-        -np.sqrt(3 / 7 - 2 / 7 * np.sqrt(6 / 5)),
-        np.sqrt(3 / 7 - 2 / 7 * np.sqrt(6 / 5)),
-        np.sqrt(3 / 7 + 2 / 7 * np.sqrt(6 / 5)),
-    ]
-)
-GAUSS_LEGENDRE_QUADRATURE_WEIGHTS = np.array(
-    [
-        (18 - np.sqrt(30)) / 36,
-        (18 + np.sqrt(30)) / 36,
-        (18 + np.sqrt(30)) / 36,
-        (18 - np.sqrt(30)) / 36,
-    ]
-)
+GAUSS_LEGENDRE_QUADRATURE_POINTS, GAUSS_LEGENDRE_QUADRATURE_WEIGHTS = np.polynomial.legendre.leggauss(5)
 
 
 def padding_function(knots, pad_length):
@@ -510,63 +495,28 @@ class Spline:
         return min(diff, self.M - diff)
 
     def _gauss_legendre_quadrature_for_h123(self, func, kwargs):
-        upper_bound = self.M if self.closed else self.M - 1
-        segments = np.arange(
-            0,
-            upper_bound + self.integration_segment_size / 10,
-            self.integration_segment_size,
-        )
-        tvals = np.add.outer(
-            (segments[:-1] + segments[1:]) / 2,
-            GAUSS_LEGENDRE_QUADRATURE_POINTS / (2 / self.integration_segment_size),
-        )
+        tvals, weights = self._quadrature_tvals_and_weights(array_api_compat.numpy, None)
         function_values = func(tvals, **kwargs)
-        res = math.fsum(function_values @ GAUSS_LEGENDRE_QUADRATURE_WEIGHTS / (2 / self.integration_segment_size))
+        res = math.fsum(function_values @ weights)
         return res
 
-    def _reparametrisation_quadrature(self, c):
-        """
-        Computes the raw curvilinear reparametrisation energy integral
-        and related quantities using Gauss-Legendre quadrature over the
-        same parameter range as the curvilinear reparametrisation energy.
-
-        Parameters
-        ----------
-        c : float
-            Desired squared speed.
-
-        Returns
-        -------
-        integral : float
-            The raw integral int (|r'|**2 - c)**2 dt.
-        linear_term : float
-            The integral int (|r'|**2 - c) dt.
-        arc_length_gradient : numpy.ndarray
-            The gradient of the arc length with respect to the control
-            points, array of shape ``(n_control_points, ndim)``.
-        """
+    def _quadrature_tvals_and_weights(self, xp, device):
+        """Gauss-Legendre quadrature nodes and weights over the spline's parameter range."""
+        dtype = xp.result_type(self.control_points, xp.float32)
         upper_bound = self.M if self.closed else self.M - 1
-        segments = np.arange(
+        segments = xp.arange(
             0,
             upper_bound + self.integration_segment_size / 10,
             self.integration_segment_size,
+            device=device,
+            dtype=dtype,
         )
-        tvals = np.add.outer(
-            (segments[:-1] + segments[1:]) / 2,
-            GAUSS_LEGENDRE_QUADRATURE_POINTS / (2 / self.integration_segment_size),
+        node_scale = 2 / self.integration_segment_size
+        tvals = xp.expand_dims((segments[:-1] + segments[1:]) / 2, axis=1) + xp.expand_dims(
+            xp.asarray(GAUSS_LEGENDRE_QUADRATURE_POINTS, device=device, dtype=dtype) / node_scale, axis=0
         )
-        weights = GAUSS_LEGENDRE_QUADRATURE_WEIGHTS / (2 / self.integration_segment_size)
-        t = tvals.flatten()
-        r_prime = self(t, derivative=1).reshape(*tvals.shape, -1)
-        unit_tangents = np.nan_to_num(r_prime / np.linalg.norm(r_prime, axis=-1)[..., np.newaxis])
-        basis_derivatives = self.basis_matrix(t, derivative=1).todense().reshape(*tvals.shape, -1)
-        squared_speeds = np.sum(r_prime**2, axis=-1)
-        integral = math.fsum(np.sum((squared_speeds - c) ** 2 * weights, axis=-1))
-        linear_term = math.fsum(np.sum((squared_speeds - c) * weights, axis=-1))
-        arc_length_gradient = np.einsum(
-            "snl,snx->lx", basis_derivatives, unit_tangents * weights[np.newaxis, :, np.newaxis]
-        )
-        return integral, linear_term, arc_length_gradient
+        weights = xp.asarray(GAUSS_LEGENDRE_QUADRATURE_WEIGHTS, device=device, dtype=dtype) / node_scale
+        return tvals, weights
 
     def _periodicity(self, t):
         t[t > self.M - self.half_support] -= self.M
@@ -981,13 +931,15 @@ class Spline:
             raise ValueError("x and y need to have the same shape")
 
         results = xp.zeros(x.shape, device=device)
+        tvals, weights = self._quadrature_tvals_and_weights(xp, device)
         for coord, point in enumerate(xp.stack([x, y], axis=-1)):
             spline_copy = self.copy()
             spline_copy.translate(-point)
-            winding_number = scipy.integrate.quad(spline_copy.dtheta, 0, spline_copy.M)[0]
-            if np.abs(np.abs(winding_number) - 2 * np.pi) < 1e-6:
+            theta = spline_copy.dtheta(tvals.flatten()).reshape(tvals.shape)
+            winding_number = xp.sum(theta @ weights)
+            if xp.abs(xp.abs(winding_number) - 2 * xp.pi) < 1e-6:
                 results = _item_set(results, coord, 1, xp)
-            elif np.abs(winding_number) > 1e-6:
+            elif xp.abs(winding_number) > 1e-6:
                 results = _item_set(results, coord, 0.5, xp)
             else:
                 results = _item_set(results, coord, 0, xp)
@@ -1339,7 +1291,8 @@ class Spline:
         for i in sort_indices:
             if s[i] < 0:
                 raise ValueError("The arc length s cannot be negative.")
-            if s[i] > total_length:
+            # Allow a small roundoff margin when s is the arc length of the entire spline.
+            if s[i] > total_length + 10 * xp.finfo(s.dtype).eps * total_length:
                 raise ValueError("The arc length s cannot be larger than the length of the spline.")
             if len(intermediate_results) > 0:
                 upper_bound, upper_bound_len = min(intermediate_results, key=upper_bound_key_func)
@@ -1362,7 +1315,7 @@ class Spline:
             results = results[0]
         return results
 
-    def curvilinear_reparametrisation_energy(self, atol=1e-6, rtol=1e-6, c=None):
+    def curvilinear_reparametrisation_energy(self, atol=None, rtol=None, c=None):
         """
         This energy can be used to enforce equal spacing of the knots.
 
@@ -1378,13 +1331,11 @@ class Spline:
         Parameters
         ----------
         atol : float
-            The absolute accuracy for the integration.
-            Default is 1e-6.
-            For details see scipy.integrate.quad_.
+            Deprecated and ignored. The integral is computed with a fixed
+            composite Gauss-Legendre rule.
         rtol : float
-            The relative accuracy for the integration.
-            Default is 1e-6.
-            For details see scipy.integrate.quad_.
+            Deprecated and ignored. The integral is computed with a fixed
+            composite Gauss-Legendre rule.
         c : float
             The desired squared speed of the spline.
             If not provided, it is derived from the arc length as
@@ -1395,26 +1346,25 @@ class Spline:
         -------
         energy : float
             The curvilinear reparametrisation energy of the spline.
-
-        .. _scipy.integrate.quad: https://docs.scipy.org/doc/scipy-1.14.0/reference/generated/scipy.integrate.quad.html
         """
+        if atol is not None or rtol is not None:
+            warnings.warn(
+                "atol and rtol are deprecated and will be removed in the next release",
+                category=DeprecationWarning,
+                stacklevel=1,
+            )
+        xp, device = self._get_control_points_xp_and_device()
         scale_invariant = c is None
         if scale_invariant:
             arc_length = self.arc_length()
             c = (arc_length / self.M) ** 2
-        upper_limit = self.M if self.closed else self.M - 1
-        integral = scipy.integrate.quad(
-            lambda t: (np.linalg.norm(np.nan_to_num(self(t, derivative=1))) ** 2 - c) ** 2,
-            0,
-            upper_limit,
-            epsabs=atol,
-            epsrel=rtol,
-            maxp1=50,
-            limit=100,
-        )
+        tvals, weights = self._quadrature_tvals_and_weights(xp, device)
+        r_prime = self(tvals.flatten(), derivative=1).reshape(*tvals.shape, -1)
+        squared_speeds = xp.sum(xp.nan_to_num(r_prime) ** 2, axis=-1)
+        integral = xp.sum((squared_speeds - c) ** 2 * weights)
         if scale_invariant:
-            return integral[0] / arc_length**4
-        return integral[0]
+            return integral / arc_length**4
+        return integral
 
     def curvilinear_reparametrization_energy(self, atol=1e-6, rtol=1e-6, c=None):
         """
@@ -2129,17 +2079,35 @@ class Spline:
         if scale_invariant:
             arc_length = self.arc_length()
             c = (arc_length / self.M) ** 2
+
         gradient = 4 * np.einsum(
             "ky,my,nx,lkmn->lx", self.control_points, self.control_points, self.control_points, self._h1
         ) - 4 * c * np.einsum("mx,lm->lx", self.control_points, self._h2)
-        if not scale_invariant:
-            return gradient
-        # The arc length enters through c = (arc length / M)**2 and the
-        # normalisation by (arc length)**-4. The chain rule adds two correction
-        # terms proportional to the gradient of the arc length.
-        integral, linear_term, arc_length_gradient = self._reparametrisation_quadrature(c)
-        gradient -= (4 * arc_length * linear_term / self.M**2 + 4 * integral / arc_length) * arc_length_gradient
-        return gradient / arc_length**4
+
+        if scale_invariant:
+            tvals, weights = self._quadrature_tvals_and_weights(xp, device)
+            t = tvals.flatten()
+            r_prime = self(t, derivative=1).reshape(*tvals.shape, -1)
+            unit_tangents = np.nan_to_num(r_prime / np.linalg.norm(r_prime, axis=-1)[..., np.newaxis])
+            basis_derivatives = self.basis_matrix(t, derivative=1).todense().reshape(*tvals.shape, -1)
+            squared_speeds = np.sum(r_prime**2, axis=-1)
+
+            # The raw integral int (|r'|**2 - c)**2 dt.
+            integral = math.fsum(np.sum((squared_speeds - c) ** 2 * weights, axis=-1))
+            # The integral int (|r'|**2 - c) dt.
+            linear_term = math.fsum(np.sum((squared_speeds - c) * weights, axis=-1))
+            # The gradient of the arc length with respect to the control points.
+            arc_length_gradient = np.einsum(
+                "snl,snx->lx", basis_derivatives, unit_tangents * weights[np.newaxis, :, np.newaxis]
+            )
+
+            # The arc length enters through c = (arc length / M)**2 and the
+            # normalisation by (arc length)**-4. The chain rule adds two correction
+            # terms proportional to the gradient of the arc length.
+            gradient -= (4 * arc_length * linear_term / self.M**2 + 4 * integral / arc_length) * arc_length_gradient
+            gradient /= arc_length**4
+
+        return gradient
 
     def derivative_of_curvature_energy_wrt_control_points(self):
         r"""
