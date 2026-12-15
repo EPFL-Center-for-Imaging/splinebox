@@ -450,13 +450,18 @@ class Spline:
     def _segments(self):
         if self._cached_segments is None:
             xp, device = self._get_control_points_xp_and_device()
+            dtype = (
+                self.control_points.dtype
+                if xp.isdtype(self.control_points.dtype, kind="real floating")
+                else xp.asarray(1.0).dtype
+            )
             if self.closed:
                 self._cached_segments = xp.arange(
                     0,
                     self.M + self.integration_segment_size / 10,
                     self.integration_segment_size,
                     device=device,
-                    dtype=xp.result_type(self.control_points, xp.float32),
+                    dtype=dtype,
                 )
             else:
                 self._cached_segments = (
@@ -465,7 +470,7 @@ class Spline:
                         self.M - 1 + 2 * (self.pad + self.half_support) + self.integration_segment_size / 10,
                         self.integration_segment_size,
                         device=device,
-                        dtype=xp.result_type(self.control_points, xp.float32),
+                        dtype=dtype,
                     )
                     - self.pad
                     - self.half_support
@@ -476,15 +481,21 @@ class Spline:
     def _segment_lengths(self):
         if self._cached_segment_lengths is None:
             xp, device = self._get_control_points_xp_and_device()
+            dtype = (
+                self._segments.dtype
+                if xp.isdtype(self._segments.dtype, kind="real floating")
+                else xp.asarray(1.0).dtype
+            )
             tvals = xp.expand_dims((self._segments[:-1] + self._segments[1:]) / 2, axis=1) + xp.expand_dims(
-                xp.asarray(GAUSS_LEGENDRE_QUADRATURE_POINTS, device=device) / (2 / self.integration_segment_size),
+                xp.asarray(GAUSS_LEGENDRE_QUADRATURE_POINTS, dtype=dtype, device=device)
+                / (2 / self.integration_segment_size),
                 axis=0,
             )
             function_values = self(tvals.flatten(), derivative=1).reshape(*tvals.shape, -1)
             function_values = xp.linalg.vector_norm(function_values, axis=-1)
             self._cached_segment_lengths = (
                 function_values
-                @ xp.asarray(GAUSS_LEGENDRE_QUADRATURE_WEIGHTS, device=device)
+                @ xp.asarray(GAUSS_LEGENDRE_QUADRATURE_WEIGHTS, dtype=dtype, device=device)
                 / (2 / self.integration_segment_size)
             )
         return self._cached_segment_lengths
@@ -1092,14 +1103,19 @@ class Spline:
 
     def _gauss_legendre_quadrature(self, a, b):
         xp, device = self._get_control_points_xp_and_device()
+        dtype = xp.result_type(self.control_points, a, b)
+        if not xp.isdtype(dtype, kind="real floating"):
+            dtype = xp.asarray(1.0).dtype
         tvals = (
-            xp.outer((b - a) / 2, xp.asarray(GAUSS_LEGENDRE_QUADRATURE_POINTS, device=device))
+            xp.outer((b - a) / 2, xp.asarray(GAUSS_LEGENDRE_QUADRATURE_POINTS, dtype=dtype, device=device))
             + (a + b)[:, np.newaxis] / 2
         )
         function_values = self(tvals.flatten(), derivative=1)
         function_values = function_values.reshape(*tvals.shape, -1)
         function_values = xp.linalg.vector_norm(function_values, axis=-1)
-        result = function_values @ xp.asarray(GAUSS_LEGENDRE_QUADRATURE_WEIGHTS, device=device) * (b - a) / 2
+        result = (
+            function_values @ xp.asarray(GAUSS_LEGENDRE_QUADRATURE_WEIGHTS, dtype=dtype, device=device) * (b - a) / 2
+        )
         result = xp.where(a == b, 0, result)
         return result
 
@@ -1169,79 +1185,42 @@ class Spline:
         bounds = xp.stack([start, stop], axis=-1)
         bounds = xp.sort(bounds, axis=-1)
 
-        start_segment_indices = xp.searchsorted(self._segments, bounds[:, 0], side="left")
-        stop_segment_indices = xp.searchsorted(self._segments, bounds[:, 1], side="right") - 1
-        initial_segment_lengths = self._gauss_legendre_quadrature(bounds[:, 0], self._segments[start_segment_indices])
-        final_segment_lengths = self._gauss_legendre_quadrature(self._segments[stop_segment_indices], bounds[:, 1])
+        dtype = xp.result_type(self.control_points, bounds)
+        if not xp.isdtype(dtype, kind="real floating"):
+            dtype = xp.asarray(1.0).dtype
 
-        arc_lengths = xp.empty(len(bounds), dtype=xp.result_type(self.control_points, bounds), device=device)
-        for i, (initial_segment_length, final_segment_length) in enumerate(
-            zip(initial_segment_lengths, final_segment_lengths)
-        ):
-            if start_segment_indices[i] > stop_segment_indices[i]:
-                # Happens when both bounds are within the same segment
-                arc_lengths = _item_set(
-                    arc_lengths,
-                    i,
-                    self._gauss_legendre_quadrature(
-                        xp.asarray([bounds[i, 0]], device=device),
-                        xp.asarray([bounds[i, 1]], device=device),
-                    )[0],
-                    xp,
-                )
-            else:
-                segment_sum = math.fsum(self._segment_lengths[start_segment_indices[i] : stop_segment_indices[i]])
-                arc_lengths = _item_set(arc_lengths, i, segment_sum + initial_segment_length + final_segment_length, xp)
+        # The spline caches the arc lengths of segments of the spline
+        # use them to compute the majority of the lengths and then add
+        # the initial and final bits.
+        start_segment_idx = xp.searchsorted(self._segments, bounds[:, 0], side="left")
+        stop_segment_idx = xp.searchsorted(self._segments, bounds[:, 1], side="right") - 1
+        initial_segment_lens = self._gauss_legendre_quadrature(bounds[:, 0], self._segments[start_segment_idx])
+        final_segment_lens = self._gauss_legendre_quadrature(self._segments[stop_segment_idx], bounds[:, 1])
 
-        if single_value:
-            arc_lengths = arc_lengths[0]
-        return arc_lengths
+        cumulative = xp.concat(
+            (
+                xp.zeros((1,), dtype=self._segment_lengths.dtype, device=device),
+                xp.cumsum(self._segment_lengths, axis=0),
+            ),
+            axis=0,
+        )
 
-    def _length_to_parameter_recursion(
-        self, s, current_value, lower_bound, upper_bound, xp, intermediate_results=None, atol=1e-4
-    ):
-        """
-        Convert the given arc length s on the curve to a value in parameter space.
-        This is done recursively, i.e. check if the point is before or after halfway
-        and repeat. It uses binary search.
+        within_one_segment = start_segment_idx > stop_segment_idx
+        safe_stop = xp.where(within_one_segment, start_segment_idx, stop_segment_idx)
+        middle = cumulative[safe_stop] - cumulative[start_segment_idx]
+        middle = xp.where(within_one_segment, xp.zeros_like(middle), middle)
+        arc_lens = initial_segment_lens + middle + final_segment_lens
 
-        Parameters
-        ----------
-        s : float
-            Arc length on the spline.
-        current_value : float
-            The arc length to the lower bound.
-        lower_bound : float
-            Lower limit in parameter space.
-        upper_bound : float
-            Upper limit in parameter space.
-        intermediate_results : list
-            A list where all computed length parameter pairs are stored.
-            This can be used to initialise subsequent conversions more efficiently.
-        atol : float
-            Absolute precision to which the length is matched.
+        # Compute the length using Gauss Legendre quadrature when
+        # start and stop are contained in a single segment.
+        if bool(xp.any(within_one_segment)):
+            idx = xp.nonzero(within_one_segment)[0]
+            integral = self._gauss_legendre_quadrature(bounds[idx, 0], bounds[idx, 1])
+            arc_lens = _item_set(arc_lens, idx, integral, xp)
 
-        Returns
-        -------
-        t : float
-            The parameter value for the given length `s`.
-        """
-        midpoint = lower_bound + (upper_bound - lower_bound) / 2
-        midpoint_length = current_value + self.arc_length(lower_bound, midpoint)
-        if intermediate_results is not None:
-            intermediate_results.append((midpoint, midpoint_length))
-        if xp.isclose(s, midpoint_length, atol=atol, rtol=0):
-            return midpoint
-        elif s < midpoint_length:
-            return self._length_to_parameter_recursion(
-                s, current_value, lower_bound, midpoint, xp, intermediate_results, atol
-            )
-        else:
-            return self._length_to_parameter_recursion(
-                s, midpoint_length, midpoint, upper_bound, xp, intermediate_results, atol
-            )
+        return arc_lens[0] if single_value else arc_lens
 
-    def arc_length_to_parameter(self, s, atol=1e-4):
+    def arc_length_to_parameter(self, s, atol=None):
         """
         Convert the arc length `s` to the corresponding value in parameter space.
 
@@ -1269,51 +1248,56 @@ class Spline:
         >>> spline.arc_length(0, 2.12)  # doctest: +NUMBER
         2.2
         """
-        xp, device = self._get_control_points_xp_and_device()
-        s, single_value = self._convert_to_array(s, xp, device)
-        sort_indices = xp.argsort(s)
-        results = xp.empty(s.shape, dtype=xp.result_type(self.control_points, s), device=device)
-        s = xp.astype(s, results.dtype)
-
-        current_value = xp.asarray(0, dtype=s.dtype, device=device)
-        lower_bound = xp.asarray(0, dtype=s.dtype, device=device)
-        upper_bound = xp.asarray(self.M if self.closed else self.M - 1, dtype=s.dtype, device=device)
-        intermediate_results = []
-
-        total_length = self.arc_length()
-
-        def upper_bound_key_func(x):
-            diff = x[1] - s[i]
-            if diff < 0:
-                return xp.asarray(xp.inf, dtype=s.dtype, device=device)
-            return diff
-
-        for i in sort_indices:
-            if s[i] < 0:
-                raise ValueError("The arc length s cannot be negative.")
-            # Allow a small roundoff margin when s is the arc length of the entire spline.
-            if s[i] > total_length + 10 * xp.finfo(s.dtype).eps * total_length:
-                raise ValueError("The arc length s cannot be larger than the length of the spline.")
-            if len(intermediate_results) > 0:
-                upper_bound, upper_bound_len = min(intermediate_results, key=upper_bound_key_func)
-                if s[i] > upper_bound_len:
-                    upper_bound = xp.asarray(self.M if self.closed else self.M - 1, dtype=s.dtype, device=device)
-
-            results = _item_set(
-                results,
-                i,
-                self._length_to_parameter_recursion(
-                    s[i], current_value, lower_bound, upper_bound, xp, intermediate_results, atol=atol
-                ),
-                xp,
+        if atol is not None:
+            warnings.warn(
+                "atol is deprecated and will be removed in a future release.", DeprecationWarning, stacklevel=1
             )
 
-            lower_bound = results[i]
-            _, current_value = min(intermediate_results, key=lambda x: abs(x[0] - lower_bound))
+        xp, device = self._get_control_points_xp_and_device()
+        s, single_value = self._convert_to_array(s, xp, device)
 
-        if single_value:
-            results = results[0]
-        return results
+        dtype = xp.result_type(self.control_points, s)
+        if not xp.isdtype(dtype, kind="real floating"):
+            dtype = xp.asarray(1.0).dtype
+        s = xp.astype(s, dtype)
+
+        total_length = self.arc_length()
+        t_max = self.M if self.closed else self.M - 1
+        segs = self._segments
+        seg_lens = self._segment_lengths
+
+        if bool(xp.any(s < 0)):
+            raise ValueError("The arc length s cannot be negative.")
+        margin = len(seg_lens) * xp.finfo(dtype).eps * total_length
+        if bool(xp.any(s > total_length + margin)):
+            raise ValueError("The arc length s cannot be larger than the length of the spline.")
+
+        idx_0 = xp.searchsorted(segs, 0, side="right") - 1  # last node <= 0
+        idx_t_max = xp.searchsorted(segs, t_max, side="right")  # first node > t_max
+
+        cumulative = xp.concat(
+            (xp.zeros((1,), dtype=dtype, device=device), xp.cumsum(seg_lens[idx_0 : idx_t_max - 1], axis=0)),
+            axis=0,
+        )
+
+        # Find the bounds for each s based based on the segments
+        idx = xp.searchsorted(cumulative, s, side="right") - 1
+        lo = segs[idx_0 + idx]
+        hi = segs[xp.clip(idx_0 + idx + 1, 0, len(segs) - 1)]
+        target = s - cumulative[idx]
+        base = lo
+
+        n_iter = max(1, int(math.ceil(math.log2(self.integration_segment_size / margin))))
+        for _ in range(n_iter):
+            mid = (lo + hi) / 2
+            mid_len = self._gauss_legendre_quadrature(base, mid)
+            below = mid_len < target
+            lo = xp.where(below, mid, lo)
+            hi = xp.where(below, hi, mid)
+
+        result = (lo + hi) / 2
+
+        return result[0] if single_value else result
 
     def curvilinear_reparametrisation_energy(self, atol=None, rtol=None, c=None):
         """
@@ -2682,7 +2666,7 @@ class Spline:
     def _normalize_cap_ends(cap_ends):
         if cap_ends is None:
             return None
-        if isinstance(cap_ends, (bool, np.bool_)):
+        if isinstance(cap_ends, bool | np.bool_):
             if not cap_ends:
                 warnings.warn(
                     "`cap_ends=False` is deprecated, use `cap_ends=None` instead.",

@@ -221,7 +221,7 @@ class BasisFunction:
         >>> basis_function(t, derivative=1)
         array([ 1., -1.])
         """
-        xp = array_api_compat.numpy if isinstance(t, (int, float)) else array_api_compat.array_namespace(t)
+        xp = array_api_compat.numpy if isinstance(t, int | float) else array_api_compat.array_namespace(t)
 
         # The xp functions can only accept arrays to for single value we use the numba version
         use_numba = (jit and array_api_compat.is_numpy_namespace(xp)) or isinstance(t, numbers.Number)
@@ -269,7 +269,7 @@ class BasisFunction:
     def _derivative_2_xp(self, t, xp):
         raise NotImplementedError(BasisFunction._unimplemented_message)
 
-    def filter_symmetric(self, s, jit=False):
+    def filter_symmetric(self, s, jit=True):
         """
         Returns a filtered version of the input s,
         used to convert knots into control points for an **open spline**.
@@ -353,7 +353,7 @@ class BasisFunction:
     def _filter_symmetric_xp(self, s, xp):
         raise NotImplementedError(BasisFunction._unimplemented_message)
 
-    def filter_periodic(self, s, jit=False):
+    def filter_periodic(self, s, jit=True):
         """
         Returns a filtered version of the input s, used to convert
         knots into control points for a **closed spline**.
@@ -945,8 +945,7 @@ class B3(BasisFunction):
 
         ndim = 1 if s.ndim == 1 else s.shape[1]
 
-        device = s.device if hasattr(s, "device") else None
-        cp = np.zeros((M, ndim), device=device)
+        cp = np.zeros((M, ndim))
         for k in range(M):
             cp[0] += s[(M - k) % M] * (pole**k)
         cp[0] *= 1 / (1 - (pole**M))
