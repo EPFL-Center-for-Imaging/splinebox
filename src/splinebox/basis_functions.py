@@ -199,7 +199,7 @@ class BasisFunction:
 
         Parameters
         ----------
-        t : float or numpy.array
+        t : float or array API compatible array
             The points where the function should be evaluated.
         derivative : [0, 1, 2], default = 0
             Whether to evaluate the function (0) or its first (1)
@@ -207,7 +207,7 @@ class BasisFunction:
 
         Returns
         -------
-        y : numpy.array
+        y : float or array API compatible array
             Values of the function or its first or second derivative
             at position(s) `t`.
 
@@ -269,14 +269,14 @@ class BasisFunction:
     def _derivative_2_xp(self, t, xp):
         raise NotImplementedError(BasisFunction._unimplemented_message)
 
-    def filter_symmetric(self, s, jit=True):
+    def filter_symmetric(self, s, jit=False):
         """
         Returns a filtered version of the input s,
         used to convert knots into control points for an **open spline**.
 
         Parameters
         ----------
-        s : numpy.array
+        s : array API compatible array
             An array of knots of shape (n, dim) where n is the number
             of knots and dim is the dimensionality of the codomain, i.e.
             the space in which the curve lives. Note that the knots should
@@ -284,7 +284,7 @@ class BasisFunction:
 
         Returns
         -------
-        control_points : numpy.array
+        control_points : array API compatible array
             The control points for the spline passing through the knots provided.
 
         Examples
@@ -353,14 +353,14 @@ class BasisFunction:
     def _filter_symmetric_xp(self, s, xp):
         raise NotImplementedError(BasisFunction._unimplemented_message)
 
-    def filter_periodic(self, s, jit=True):
+    def filter_periodic(self, s, jit=False):
         """
         Returns a filtered version of the input s, used to convert
         knots into control points for a **closed spline**.
 
         Parameters
         ----------
-        s : numpy.array
+        s : array API compatible array
             An array of knots of shape (n, dim) where n is the number
             of knots and dim is the dimensionality of the codomain, i.e.
             the space in which the curve lives. Note that the knots should
@@ -368,7 +368,7 @@ class BasisFunction:
 
         Returns
         -------
-        control_points : numpy.array
+        control_points : array API compatible array
             The control points for the spline passing through the knots provided.
 
         Examples
@@ -878,7 +878,7 @@ class B3(BasisFunction):
 
         ndim = 1 if s.ndim == 1 else s.shape[1]
 
-        cp = np.zeros((M, ndim))
+        cp = np.zeros((M, ndim), dtype=s.dtype)
         eps = 1e-8
         k0 = min(((2 * M) - 2, int(np.ceil(np.log(eps) / np.log(np.abs(pole))))))
         for k in np.arange(k0):
@@ -890,7 +890,7 @@ class B3(BasisFunction):
         for k in np.arange(1, M):
             cp[k] = s[k] + pole * cp[k - 1]
 
-        cm = np.zeros((M, ndim))
+        cm = np.zeros((M, ndim), dtype=s.dtype)
         cm[M - 1] = cp[M - 1] + (pole * cp[M - 2])
         cm[M - 1] *= pole / ((pole**2) - 1)
 
@@ -945,7 +945,7 @@ class B3(BasisFunction):
 
         ndim = 1 if s.ndim == 1 else s.shape[1]
 
-        cp = np.zeros((M, ndim))
+        cp = np.zeros((M, ndim), dtype=s.dtype)
         for k in range(M):
             cp[0] += s[(M - k) % M] * (pole**k)
         cp[0] *= 1 / (1 - (pole**M))
@@ -953,7 +953,7 @@ class B3(BasisFunction):
         for k in range(1, M):
             cp[k] = s[k] + pole * cp[k - 1]
 
-        cm = np.zeros((M, ndim))
+        cm = np.zeros((M, ndim), dtype=s.dtype)
         for k in range(M):
             cm[M - 1] += (pole**k) * cp[k]
         cm[M - 1] *= pole / (1 - (pole**M))
@@ -1239,8 +1239,8 @@ class Exponential(BasisFunction):
 
     def _filter_symmetric_numba(self, s):
         M = len(s)
-        b0 = self._func_numba(0)
-        b1 = self._func_numba(1)
+        b0 = self._func_numba(np.array([0], dtype=s.dtype))
+        b1 = self._func_numba(np.array([1], dtype=s.dtype))
         return self.__filter_symmetric_numba(s, M, b0, b1)
 
     @staticmethod
@@ -1249,12 +1249,12 @@ class Exponential(BasisFunction):
         ndim = 1 if s.ndim == 1 else s.shape[1]
         pole = (-b0 + np.sqrt(2 * b0 - 1)) / (1 - b0)
 
-        cp = np.zeros((M, ndim))
+        cp = np.zeros((M, ndim), dtype=s.dtype)
         eps = 1e-8
         k0 = min(
             (
                 (2 * M) - 2,
-                int(np.ceil(np.log(eps) / np.log(np.abs(pole)))),
+                int(np.ceil(np.log(eps) / np.log(np.abs(pole[0])))),
             )
         )
         for k in np.arange(k0):
@@ -1266,14 +1266,13 @@ class Exponential(BasisFunction):
         for k in range(1, M):
             cp[k] = s[k] + pole * cp[k - 1]
 
-        cm = np.zeros((M, ndim))
+        cm = np.zeros((M, ndim), dtype=s.dtype)
         cm[M - 1] = cp[M - 1] + (pole * cp[M - 2])
         cm[M - 1] *= pole / ((pole * pole) - 1)
         for k in range(M - 2, -1, -1):
             cm[k] = pole * (cm[k + 1] - cp[k])
 
         c = cm / b1
-
         shape = c.shape
         c = c.flatten()
         c[np.abs(c) < eps] = 0
@@ -1336,7 +1335,7 @@ class Exponential(BasisFunction):
 
         pole = (-b0 + np.sqrt(2 * b0 - 1)) / (1 - b0)
 
-        cp = np.zeros((M, ndim))
+        cp = np.zeros((M, ndim), dtype=s.dtype)
         cp[0] = s[0]
         for k in range(1, M):
             cp[0] += s[k] * (pole ** (M - k))
@@ -1345,7 +1344,7 @@ class Exponential(BasisFunction):
         for k in range(1, M):
             cp[k] = s[k] + (pole * cp[k - 1])
 
-        cm = np.zeros((M, ndim))
+        cm = np.zeros((M, ndim), dtype=s.dtype)
         cm[M - 1] = cp[M - 1]
         for k in range(M - 1):
             cm[M - 1] += cp[k] * (pole ** (k + 1))

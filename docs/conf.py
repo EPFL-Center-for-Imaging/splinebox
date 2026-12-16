@@ -139,6 +139,7 @@ sphinx_gallery_conf = {
     # Config for mini-galleries for API docs
     "backreferences_dir": "api/_backreferences",
     "doc_module": ("splinebox",),
+    "ignore_pattern": r"(__init__\.py|^skip_.*\.py$)",
 }
 
 # -- Options for matplotlib -------------------------------------------------------------

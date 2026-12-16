@@ -29,14 +29,14 @@ def padding_function(knots, pad_length):
 
     Parameters
     ----------
-    knots : numpy array
+    knots : array API compatible array
         The knots to be padded.
     pad_length : int
         The amount of padding at each end.
 
     Returns
     -------
-    padded_knots : numpy array
+    padded_knots : array API compatible array
         Array of padded knots.
 
     Notes
@@ -89,7 +89,7 @@ class Spline:
         The basis function used to construct the spline.
     closed : boolean
         Whether or not the spline is closed, i.e. the two ends are connected.
-    control_points : np.array
+    control_points : array API compatible array
         The control points of the spline. Optional, can be provided later.
     padding_function : callable
         A function that accepts an array of knots as the first argument and
@@ -775,15 +775,15 @@ class Spline:
 
         Parameters
         ----------
-        x : numpy array
+        x : array API compatible array
             A 1D array containing the x values of the grid of points.
-        y : numpy array
+        y : array API compatible array
             A 1D array containing the y values of the grid of points.
 
         Returns
         -------
-        drawing : numpy array
-            A 2D numpy array of float values.
+        drawing : array API compatible array
+            A 2D array of float values.
             The values indicate the following:
             0.0 -> pixel centre lies outside the closed spline.
             0.5 -> pixel centre lies on the spline.
@@ -886,14 +886,14 @@ class Spline:
 
         Parameters
         ----------
-        x : numpy.ndarray or float
+        x : array API compatible array or float
             x coordinate(s) of point(s)
-        y : numpy.ndarray or float
+        y : array API compatible array or float
             y coordinate(s) of point(s)
 
         Returns
         -------
-        val : float
+        val : float or array API compatible array
             1 if the point is inside, 0.5 if its on the curve and 0 if it is outside the curve.
 
         Examples
@@ -973,7 +973,7 @@ class Spline:
 
         Parameters
         ----------
-        points : numpy.ndarray
+        points : array API compatible array
             The data points that should be fit.
         boundary_condition : str
             Specifies how to handle the ends of open splines.
@@ -1130,14 +1130,14 @@ class Spline:
 
         Parameters
         ----------
-        stop : np.array / float (optional)
+        stop : array API compatible array or float (optional)
             Stop point(s) in parameter space.
-        start : np.array / float (optional)
+        start : array API compatible array or float (optional)
             Start point(s) in parameter space.
 
         Returns
         -------
-        arc_length : float or numpy array of floats
+        arc_length : float or array API compatible array of floats
             The arc length(s) between start and stop.
 
         Examples
@@ -1226,14 +1226,14 @@ class Spline:
 
         Parameters
         ----------
-        s : float or np.array
+        s : float or array API compatible array
             Length on curve.
         atol : float
             The absolute error tolerance.
 
         Returns
         -------
-        parameter : float or numpy array of floats
+        parameter : float or array API compatible array of floats
             The parameter value whose arc length distance is :code:`s` from the
             start of the spline.
 
@@ -1372,13 +1372,13 @@ class Spline:
 
         Parameters
         ----------
-        t : float or numpy array
+        t : float or array API compatible array
             The parameter value(s) at which the curvature
             should be calculated.
 
         Returns
         -------
-        k : float or numpy array
+        k : float or array API compatible array
             The curvature value.
 
         Examples
@@ -1423,12 +1423,12 @@ class Spline:
 
         Parameters
         ----------
-        t : float or numpy array
+        t : float or array API compatible array
             The parameter value(s) for which the normal
             vector(s) are computed.
         frame : "bishop" | "frenet"
             The type of frame used for 3D curves.
-        initial_vector : numpy array
+        initial_vector : array API compatible array
             Fixes the initial orientation of the normals at
             position t[0].
         shift : float or None
@@ -1438,7 +1438,7 @@ class Spline:
 
         Returns
         -------
-        normals : numpy array
+        normals : array API compatible array
             The normal vectors.
 
         Examples
@@ -1517,7 +1517,7 @@ class Spline:
 
         Parameters
         ----------
-        t : np.array or float
+        t : array API compatible array or float
             A 1D array of parameter values or a single parameter value at which to evaluate the frame.
         method : str, optional
             The type of moving frame to compute. Options are:
@@ -1526,7 +1526,7 @@ class Spline:
             - "bishop": A twist-free frame that requires an initial orientation.
 
             Default is "frenet".
-        initial_vector : np.array or None, optional
+        initial_vector : array API compatible array or None, optional
             For the Bishop frame, an initial vector that is orthogonal to the tangent
             vector at `t[0]`. This vector determines the initial orientation of the
             basis, which is propagated along the curve without twisting. If None,
@@ -1539,8 +1539,8 @@ class Spline:
 
         Returns
         -------
-        frame : np.array
-            A 3D numpy array with shape `(len(t), 3, 3)`. The dimensions are:
+        frame : array API compatible array
+            A 3D array with shape `(len(t), 3, 3)`. The dimensions are:
 
             - The first axis corresponds to the parameter values in `t`.
             - The second axis contains the three basis vectors at each `t`:
@@ -1804,7 +1804,7 @@ class Spline:
         ----------
         t : array
             The t values at which the spline should be evaluated.
-        shift : np.array
+        shift : array
             The integer displacements that for the control points that affect
             a given t value. This depends on the half support of the basis function.
         closed : boolean
@@ -1836,7 +1836,7 @@ class Spline:
 
         Parameters
         ----------
-        t : np.array
+        t : array API compatible array
             The t values where the spline should be evaluated.
         derivative : int
             The degree of the derivative to compute.
@@ -1940,8 +1940,8 @@ class Spline:
 
         Parameters
         ----------
-        t : numpy.array, float
-            A 1D numpy array or a single float value.
+        t : array API compatible array or float
+            A 1D array or a single float value.
         derivative : int
             Can be 0, 1, 2 for the spline, and its
             first and second derivative respectively.
@@ -2172,7 +2172,7 @@ class Spline:
 
         Parameters
         ----------
-        vector : numpy.ndarray
+        vector : array API compatible array
             Displacement vector added to the coefficients.
 
         Examples
@@ -2251,7 +2251,7 @@ class Spline:
 
         Parameters
         ----------
-        rotation_matrix : numpy.ndarray
+        rotation_matrix : array API compatible array
             The rotation matrix applied to the spline.
 
         Examples

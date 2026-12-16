@@ -5,6 +5,8 @@ Approximating a Noisy Signal
 In this example, we add noise to a sinusoidal signal and then approximate it using an exponential spline.
 """
 
+# sphinx_gallery_tags = ["numpy", "2D"]
+
 import matplotlib.pyplot as plt
 import numpy as np
 import splinebox

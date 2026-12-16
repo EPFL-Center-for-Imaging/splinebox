@@ -1,3 +1,11 @@
+"""
+Differential rendering using jax
+================================
+This guide demonstrates how to fit a spline using differential rendering.
+"""
+
+# sphinx_gallery_tags = ["jax", "autodiff", "3D"]
+
 import jax
 import jax.numpy
 import matplotlib

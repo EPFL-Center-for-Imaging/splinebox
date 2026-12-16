@@ -5,6 +5,8 @@ Generate the splinebox documentation background
 This example shows how the background of the splinebox documentation is made.
 """
 
+# sphinx_gallery_tags = ["numpy", "2D"]
+
 import matplotlib.pyplot as plt
 import numpy as np
 import splinebox
