@@ -129,6 +129,8 @@ docs = [
     "sphinx-design",
     "pyvista[jupyter]",
     "numpydoc",
+    "jax",
+    "torch",
 ]
 all = [
     "splinebox[test,examples,docs]",
