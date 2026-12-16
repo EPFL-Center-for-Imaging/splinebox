@@ -1,8 +1,9 @@
 """
-Active Contours
-===============
+Active Contours with NumPy
+==========================
 
-This example demonstrates a basic active contours (snakes) implementation using splinebox. The goal is to segment the astronaut's head in an image by iteratively refining a spline contour.
+This example demonstrates a basic active contours (snakes) implementation using splinebox with the NumPy as the array backend.
+The goal is to segment the astronaut's head in an image by iteratively refining a spline contour.
 """
 
 # sphinx_gallery_thumbnail_number = 4

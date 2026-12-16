@@ -1,7 +1,7 @@
 """
-Tracking the Undulating Motion of C. elegans
-============================================
-This example demonstrates how to track the characteristic undulating pattern of a moving C. elegans using splinebox.
+Tracking the Undulating Motion of C. elegans with NumPy
+=======================================================
+This example demonstrates how to track the characteristic undulating pattern of a moving C. elegans using splinebox with NumPy as the array backend.
 
 Data Source: `WormSwin <https://zenodo.org/records/7456803>`_
 
