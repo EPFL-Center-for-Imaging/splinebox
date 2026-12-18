@@ -14,6 +14,8 @@ SplineBox implements two types of moving frames:
 .. _Bishop Frame: https://www.jstor.org/stable/2319846
 """
 
+# sphinx_gallery_tags = ["numpy", "3D"]
+
 import numpy as np
 import pyvista
 import splinebox

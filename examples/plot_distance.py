@@ -5,6 +5,8 @@ Distance between splines
 In this example, we compute the euclidean distance between two splines.
 """
 
+# sphinx_gallery_tags = ["numpy", "2D"]
+
 import matplotlib.pyplot as plt
 import numpy as np
 import scipy

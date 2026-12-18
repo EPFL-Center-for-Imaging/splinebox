@@ -5,6 +5,8 @@ Fit boundary conditions
 Show how changing the boundary conditions affect the fit of a 2D spline.
 """
 
+# sphinx_gallery_tags = ["numpy", "2D"]
+
 import matplotlib.pyplot as plt
 import numpy as np
 import splinebox

@@ -7,6 +7,8 @@ or how to color the spline based on the local curvature.
 Both options are illustrated in pyvista and matplotlib.
 """
 
+# sphinx_gallery_tags = ["numpy", "3D"]
+
 import matplotlib.pyplot as plt
 import mpl_toolkits
 import numpy as np
