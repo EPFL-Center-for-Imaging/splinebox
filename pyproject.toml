@@ -120,6 +120,7 @@ examples = [
     "pandas",
     "seaborn",
     "skan",
+    "optax",
 ]
 docs = [
     "splinebox[examples]",
