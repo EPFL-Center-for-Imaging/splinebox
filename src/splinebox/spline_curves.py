@@ -1,5 +1,9 @@
 """
 This module provides the classes necessary for constructing splines, along with all the methods required for spline fitting and inference.
+
+Spline operations are array API compatible and work with NumPy, PyTorch, and JAX arrays.
+The backend and device are inferred from the arrays passed in (for example the control points or knots), and results are returned in the same namespace and on the same device.
+On PyTorch and JAX, spline evaluation and geometric quantities are differentiable, so splines can be optimized with automatic differentiation or used inside a neural-network loss function.
 """
 
 import collections
@@ -105,6 +109,23 @@ class Spline:
     RuntimeError
         If M is too small for the specified basis function.
         M must be at least as large as the support of the basis function.
+
+    Notes
+    -----
+    SplineBox supports array API compatible arrays, including NumPy, PyTorch, and JAX.
+    The array namespace and device are inferred from ``control_points`` or ``knots``.
+    All inputs (for example the parameter array ``t``) must belong to the same array
+    namespace as the control points.
+
+    With PyTorch tensors or JAX arrays, spline evaluation and derived quantities such as
+    derivatives, arc length, curvature, and active-contour energies are differentiable.
+    Gradients with respect to the control points (or any upstream parameters) can be
+    computed with ``torch.autograd`` or ``jax.grad``, and splines can be used as part of
+    a loss function of a neural network. When tracing a function with ``jax.jit`` or
+    ``torch.compile``, pass ``validate_input=False`` to :meth:`__call__` and
+    :meth:`basis_matrix`.
+
+    See :doc:`/getting_started/backends` for a complete guide and examples.
 
     Examples
     --------
@@ -981,6 +1002,14 @@ class Spline:
             'free' (default): No restrictions.
             'clamped': First derivative is zero at the ends.
             'natural': Second derivative is zero at the ends.
+
+        Notes
+        -----
+        The fit is computed with SciPy's sparse least-squares solver on the CPU and the
+        resulting control points are converted back to the namespace and device of
+        ``points``. The solver is not differentiable and cannot be compiled with
+        ``jax.jit`` or ``torch.compile``. To use a spline inside a differentiable or
+        JIT-compiled function, set its control points directly and evaluate the spline.
 
         Examples
         --------

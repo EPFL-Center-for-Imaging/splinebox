@@ -15,6 +15,8 @@ Developed by the [EPFL Center for Imaging](https://imaging.epfl.ch/) as part of 
 ## Features
 * Flexible spline fitting for various applications.
 * Support for many spline types in any dimensionality.
+* Array API compatible: works with NumPy, PyTorch, and JAX arrays.
+* Automatic differentiation and JIT compilation with PyTorch and JAX, including differentiable rendering and using splines inside neural-network loss functions.
 * High-performance implementation in Python.
 * Extensive [documentation](https://splinebox.readthedocs.io/en/latest/?badge=latest) with [examples](https://splinebox.readthedocs.io/en/latest/_auto_examples/index.html)
 
@@ -45,6 +47,23 @@ plt.scatter(spline.knots[:, 0], spline.knots[:, 1])
 plt.plot(vals[:, 0], vals[:, 1])
 plt.show()
 ```
+
+### PyTorch and JAX
+
+SplineBox detects the array backend from the arrays you pass in.
+With PyTorch or JAX arrays, spline evaluation is differentiable and can be optimized with gradient-based methods or used as part of a neural-network loss:
+
+```python
+import torch
+import splinebox
+
+control_points = torch.rand(6, 2, requires_grad=True)
+spline = splinebox.Spline(M=4, basis_function=splinebox.B3(), closed=False, control_points=control_points)
+loss = torch.sum(spline(torch.linspace(0, 3, 100)) ** 2)
+loss.backward()
+```
+
+See the [guide on array backends and autodiff](https://splinebox.readthedocs.io/en/latest/getting_started/backends.html) and the PyTorch/JAX examples in the gallery.
 
 ## Support
 

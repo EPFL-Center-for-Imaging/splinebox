@@ -8,6 +8,9 @@ The latter two methods should be overridden as appropriate in any subclass to en
 To enable the :code:`__call__` method, subclasses must implement :code:`_func(t)`, :code:`_derivative_1(t)`, and :code:`_derivative_2(t)`, which correspond to the function itself and its first and second derivatives, respectively.
 
 For more information on implementing a new basis function, see :class:`splinebox.basis_functions.BasisFunction`.
+
+All basis functions are array API compatible and work with NumPy, PyTorch, and JAX arrays.
+Calls compile their kernels by default (Numba for NumPy, ``torch.compile`` for PyTorch, and ``jax.jit`` for JAX) when ``jit=True``.
 """
 
 import collections
@@ -130,6 +133,14 @@ class BasisFunction:
     support : float
         The support of the function, i.e. the size of the area
         being mapped to non-zero values.
+
+    Notes
+    -----
+    Basis functions support array API compatible arrays. The array namespace is inferred
+    from the input array, and outputs are returned in the same namespace and on the same
+    device. Filtering methods accept a ``jit`` argument, which is ``False`` by default for
+    the filters and uses Numba, ``torch.compile``, or ``jax.jit`` depending on the backend.
+    Basis function evaluation (``__call__``) compiles by default (``jit=True``).
 
     Examples
     --------
