@@ -332,6 +332,33 @@ def test_arc_length_to_parameter(xp, device):
         spline.arc_length_to_parameter(total_length + 0.01)
 
 
+@pytest.mark.parametrize("closed", [False, True])
+def test_arc_length_to_parameter_zero_length_spline(xp, device, closed):
+    M = 5
+    spline = splinebox.Spline(M=M, basis_function=splinebox.B3(), closed=closed)
+    spline.knots = xp.zeros((M, 2), device=device)
+    assert float(spline.arc_length()) == 0
+
+    zero = xp.zeros((1,), device=device)
+
+    result = spline.arc_length_to_parameter(0)
+    assert xp.isclose(result, zero)
+    assert array_api_compat.device(result) == device
+
+    s = xp.zeros(4, device=device)
+    result = spline.arc_length_to_parameter(s)
+    assert result.shape == s.shape
+    assert xp.all(result == 0)
+    assert array_api_compat.device(result) == device
+
+    with pytest.raises(ValueError, match="zero length"):
+        spline.arc_length_to_parameter(0.1)
+    with pytest.raises(ValueError, match="zero length"):
+        spline.arc_length_to_parameter(xp.asarray([0.0, 0.1], device=device))
+    with pytest.raises(ValueError, match="cannot be negative"):
+        spline.arc_length_to_parameter(-0.1)
+
+
 def test_translate(initialised_spline_curve, translation_vector, xp, dtype, device):
     spline = initialised_spline_curve
     spline_copy = spline.copy()
@@ -819,7 +846,7 @@ def test_repr(initialised_spline_curve, is_hermite_spline, xp, dtype):
         if is_hermite_spline(spline):
             spline.tangents = xp.round(spline.tangents, decimals=1)
     if array_api_compat.is_jax_namespace(xp):
-        import jax
+        import jax  # noqa: F401
     assert eval(repr(spline)) == spline
 
 
@@ -1028,7 +1055,7 @@ def test_saving_and_loading_of_multiple_splines(
 
     loaded_splines = splinebox.spline_curves.splines_from_json(path, xp=xp, dtype=dtype, device=device)
 
-    for spline, loaded_spline in zip(splines, loaded_splines):
+    for spline, loaded_spline in zip(splines, loaded_splines, strict=True):
         assert spline == loaded_spline
 
 

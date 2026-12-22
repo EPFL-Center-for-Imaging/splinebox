@@ -1266,6 +1266,12 @@ class Spline:
             The parameter value whose arc length distance is :code:`s` from the
             start of the spline.
 
+        Notes
+        -----
+        If the spline has zero length, only :code:`s = 0` is valid and maps to
+        parameter :code:`0`. Positive values of :code:`s` raise a
+        :class:`ValueError`.
+
         Examples
         --------
         >>> spline = splinebox.Spline(M=4, basis_function=splinebox.B3(), closed=False)
@@ -1297,6 +1303,13 @@ class Spline:
 
         if bool(xp.any(s < 0)):
             raise ValueError("The arc length s cannot be negative.")
+
+        if bool(total_length == 0):
+            if bool(xp.any(s > 0)):
+                raise ValueError("The spline has zero length; only s=0 can be converted to a parameter.")
+            zeros = xp.zeros_like(s)
+            return zeros[0] if single_value else zeros
+
         margin = len(seg_lens) * xp.finfo(dtype).eps * total_length
         if bool(xp.any(s > total_length + margin)):
             raise ValueError("The arc length s cannot be larger than the length of the spline.")
