@@ -1301,18 +1301,43 @@ class Spline:
         if bool(xp.any(s > total_length + margin)):
             raise ValueError("The arc length s cannot be larger than the length of the spline.")
 
-        idx_0 = xp.searchsorted(segs, 0, side="right") - 1  # last node <= 0
-        idx_t_max = xp.searchsorted(segs, t_max, side="right")  # first node > t_max
+        # Match the boundary handling of arc_length: the first and last
+        # intervals are partial segments that are integrated explicitly.
+        start_segment_idx = xp.searchsorted(segs, 0, side="left")  # first node >= 0
+        stop_segment_idx = xp.searchsorted(segs, t_max, side="right") - 1  # last node <= t_max
 
-        cumulative = xp.concat(
-            (xp.zeros((1,), dtype=dtype, device=device), xp.cumsum(seg_lens[idx_0 : idx_t_max - 1], axis=0)),
-            axis=0,
+        zero = xp.zeros((1,), dtype=dtype, device=device)
+        t_max_arr = xp.asarray([t_max], dtype=dtype, device=device)
+        initial_segment_len = self._gauss_legendre_quadrature(
+            zero, xp.astype(segs[start_segment_idx : start_segment_idx + 1], dtype)
+        )
+        final_segment_len = self._gauss_legendre_quadrature(
+            xp.astype(segs[stop_segment_idx : stop_segment_idx + 1], dtype), t_max_arr
         )
 
-        # Find the bounds for each s based based on the segments
+        knots = xp.concat(
+            (
+                zero,
+                xp.astype(segs[start_segment_idx : stop_segment_idx + 1], dtype),
+                t_max_arr,
+            ),
+            axis=0,
+        )
+        piece_lengths = xp.concat(
+            (
+                initial_segment_len,
+                xp.astype(seg_lens[start_segment_idx:stop_segment_idx], dtype),
+                final_segment_len,
+            ),
+            axis=0,
+        )
+        cumulative = xp.concat((zero, xp.cumsum(piece_lengths, axis=0)), axis=0)
+
+        # Find the bounds for each s based on the segments
         idx = xp.searchsorted(cumulative, s, side="right") - 1
-        lo = segs[idx_0 + idx]
-        hi = segs[xp.clip(idx_0 + idx + 1, 0, len(segs) - 1)]
+        idx = xp.clip(idx, 0, len(knots) - 2)
+        lo = knots[idx]
+        hi = knots[idx + 1]
         target = s - cumulative[idx]
         base = lo
 
