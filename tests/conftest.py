@@ -15,33 +15,39 @@ import splinebox.spline_curves
 # Optionally restrict the tests to a subset of the array backends when running pytest,
 # e.g. `SPLINEBOX_TEST_BACKENDS=numpy,jax pytest -v`.
 # If the variable is not set, all installed backends are used.
-_selected_backends = {
-    backend.strip().lower()
-    for backend in os.environ.get("SPLINEBOX_TEST_BACKENDS", "numpy,torch,jax").split(",")
-}
-
-unknown_backends = _selected_backends - {"numpy", "torch", "jax"}
-if unknown_backends:
-    raise ValueError(f"Unknown array backends: {unknown_backends}")
-
+_backend_env = os.environ.get("SPLINEBOX_TEST_BACKENDS")
+if _backend_env is None:
     # Use all installed backends
-    _selected_backends = []
+    _selected_backends = set()
+
     with contextlib.suppress(ImportError):
-        import array_api_compat.numpy as np
-        _selected_backends.append("numpy")
+        import array_api_compat.numpy
+
+        _selected_backends.add("numpy")
+
     with contextlib.suppress(ImportError):
-        import array_api_compat.torch as torch
-        _selected_backends.append("torch")
+        import array_api_compat.torch
+
+        _selected_backends.add("torch")
+
     with contextlib.suppress(ImportError):
         import jax
-        _selected_backends.append("jax")
+
+        _selected_backends.add("jax")
+
+else:
+    _selected_backends = {backend.strip().lower() for backend in _backend_env.split(",")}
+    unknown_backends = _selected_backends - {"numpy", "torch", "jax"}
+    if unknown_backends:
+        raise ValueError(f"Unknown array backends: {unknown_backends}")
 
 ARRAY_BACKENDS_AND_DEVICES = []
 
 if "numpy" in _selected_backends:
     try:
-        import array_api_compat.numpy as np
-        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((np, "cpu"), id="numpy-cpu"))
+        import array_api_compat.numpy as array_api_np
+
+        ARRAY_BACKENDS_AND_DEVICES.append(pytest.param((array_api_np, "cpu"), id="numpy-cpu"))
     except ModuleNotFoundError:
         warnings.warn("NumPy not installed.", stacklevel=1)
 
@@ -164,10 +170,7 @@ def is_hermite_basis_function():
     def _is_hermite_basis_function(basis_function):
         return isinstance(
             basis_function,
-            (
-                splinebox.basis_functions.CubicHermite,
-                splinebox.basis_functions.ExponentialHermite,
-            ),
+            splinebox.basis_functions.CubicHermite | splinebox.basis_functions.ExponentialHermite,
         )
 
     return _is_hermite_basis_function
@@ -227,11 +230,9 @@ def is_locally_refinable():
     def _is_locally_refinable(basis_function):
         return not isinstance(
             basis_function,
-            (
-                splinebox.basis_functions.CubicHermite,
-                splinebox.basis_functions.ExponentialHermite,
-                splinebox.basis_functions.CatmullRom,
-            ),
+            splinebox.basis_functions.CubicHermite
+            | splinebox.basis_functions.ExponentialHermite
+            | splinebox.basis_functions.CatmullRom,
         )
 
     return _is_locally_refinable
@@ -242,17 +243,21 @@ def M(request):
     return request.param
 
 
-@pytest.fixture(params=[
-    pytest.param((True, None), id="closed"),
-    pytest.param((False, None), id="open-default padding"),
-    pytest.param((False, splinebox.spline_curves.padding_function), id="open-padding function"),
-])
+@pytest.fixture(
+    params=[
+        pytest.param((True, None), id="closed"),
+        pytest.param((False, None), id="open-default padding"),
+        pytest.param((False, splinebox.spline_curves.padding_function), id="open-padding function"),
+    ]
+)
 def closed_and_padding(request):
     return request.param
+
 
 @pytest.fixture
 def closed(closed_and_padding):
     return closed_and_padding[0]
+
 
 @pytest.fixture
 def padding_function(closed_and_padding):
@@ -262,7 +267,7 @@ def padding_function(closed_and_padding):
 @pytest.fixture
 def spline_curve(basis_function, M, closed, padding_function):
     if isinstance(
-        basis_function, (splinebox.basis_functions.CubicHermite, splinebox.basis_functions.ExponentialHermite)
+        basis_function, splinebox.basis_functions.CubicHermite | splinebox.basis_functions.ExponentialHermite
     ):
         spline = splinebox.spline_curves.HermiteSpline(
             M, basis_function, closed=closed, padding_function=padding_function
@@ -420,7 +425,7 @@ def knot_gen(codomain_dimensionality, as_xp_array, dtype):
 @pytest.fixture
 def is_spline():
     def _is_spline(obj):
-        return isinstance(obj, (splinebox.spline_curves.Spline, splinebox.spline_curves.HermiteSpline))
+        return isinstance(obj, splinebox.spline_curves.Spline | splinebox.spline_curves.HermiteSpline)
 
     return _is_spline
 
@@ -537,7 +542,7 @@ def initialised_closed_spline_curve(closed_spline_curve, initialise_spline_curve
 def rotation_matrix(codomain_dimensionality, as_xp_array, xp, device, dtype):
     rng = np.random.default_rng(seed=9577)
 
-    dtype = xp.asarray(1.0).dtype if dtype == int else dtype
+    dtype = xp.asarray(1.0).dtype if dtype is int else dtype
 
     R = xp.eye(codomain_dimensionality, dtype=dtype, device=device)
     if codomain_dimensionality == 1:
@@ -546,7 +551,7 @@ def rotation_matrix(codomain_dimensionality, as_xp_array, xp, device, dtype):
     plane_indices = list(itertools.combinations(xp.arange(codomain_dimensionality, device=device), 2))
     # randomly choose an angle between -pi and pi for each rotation plane
     thetas = as_xp_array(rng.random(len(plane_indices)), dtype=dtype) * 2 * xp.pi - xp.pi
-    for (i, j), theta in zip(plane_indices, thetas):
+    for (i, j), theta in zip(plane_indices, thetas, strict=True):
         R_theta = xp.eye(codomain_dimensionality, dtype=dtype, device=device)
         if array_api_compat.is_jax_namespace(xp):
             R_theta = R_theta.at[i, i].set(xp.cos(theta))

@@ -188,7 +188,7 @@ This allows fitting splines directly to raw images without prior segmentation.
 JIT Compilation
 ---------------
 
-Basis function evaluations and filters call compiled kernels by default (``jit=True``) for all backends:
+Basis function evaluations call compiled kernels by default (``jit=True``) for all backends, while the filters ``filter_symmetric`` and ``filter_periodic`` default to ``jit=False`` and compile when called with ``jit=True``:
 
 - NumPy uses Numba.
 - PyTorch uses ``torch.compile``.

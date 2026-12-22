@@ -2099,7 +2099,7 @@ def test_derivative_of_curvature_energy_wrt_control_points_shape(
         assert result.shape == spline.control_points.shape
     else:
         with pytest.raises(NotImplementedError):
-            spline.derivative_of_curvilinear_reparametrisation_energy_wrt_control_points()
+            spline.derivative_of_curvature_energy_wrt_control_points()
 
 
 def test_derivative_of_curvature_energy_wrt_control_points_zero_for_straight_line(
@@ -2122,7 +2122,7 @@ def test_derivative_of_curvature_energy_wrt_control_points_zero_for_straight_lin
         direction = xp.arange(1, codomain_dimensionality + 1)
         spline.control_points = xp.stack([i * direction for i in range(spline.M + 2 * spline.pad)], axis=0)
         with pytest.raises(NotImplementedError):
-            spline.derivative_of_curvilinear_reparametrisation_energy_wrt_control_points()
+            spline.derivative_of_curvature_energy_wrt_control_points()
 
 
 def test_derivative_of_curvature_energy_wrt_control_points_radial_for_circle(M, codomain_dimensionality):
@@ -2167,4 +2167,4 @@ def test_derivative_of_curvature_energy_wrt_control_points_finite_difference(
         assert np.isclose(predicted, actual, atol=1e-5)
     else:
         with pytest.raises(NotImplementedError):
-            spline.derivative_of_curvilinear_reparametrisation_energy_wrt_control_points()
+            spline.derivative_of_curvature_energy_wrt_control_points()

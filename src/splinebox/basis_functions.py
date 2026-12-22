@@ -10,7 +10,7 @@ To enable the :code:`__call__` method, subclasses must implement :code:`_func(t)
 For more information on implementing a new basis function, see :class:`splinebox.basis_functions.BasisFunction`.
 
 All basis functions are array API compatible and work with NumPy, PyTorch, and JAX arrays.
-Calls compile their kernels by default (Numba for NumPy, ``torch.compile`` for PyTorch, and ``jax.jit`` for JAX) when ``jit=True``.
+Basis function evaluations compile their kernels by default (Numba for NumPy, ``torch.compile`` for PyTorch, and ``jax.jit`` for JAX) when ``jit=True``. The filters ``filter_symmetric`` and ``filter_periodic`` default to ``jit=False`` and compile when called with ``jit=True``.
 """
 
 import collections
