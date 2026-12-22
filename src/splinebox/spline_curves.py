@@ -1871,7 +1871,7 @@ class Spline:
             indices[:] = (t - t_mod_1)[:, np.newaxis] + shift[np.newaxis, :] + pad
 
     @staticmethod
-    def _compute_tval_and_indices_xp(t, shift, closed, M, pad, xp):
+    def _compute_tval_and_indices_xp(t, shift, closed, M, pad, xp, device):
         """
         Helper function for computing the t values and indices for
         non-numpy array backends, mirroring
@@ -1892,6 +1892,10 @@ class Spline:
             The amount of padding the spline has.
         xp : module
             The array namespace of the control points.
+        device : str or device object
+            The device on which the output arrays should be allocated. This is
+            passed explicitly so that the helper can be traced by jax.jit,
+            where ``t`` does not expose a device attribute.
 
         Returns
         -------
@@ -1902,7 +1906,7 @@ class Spline:
         """
         t_mod_1 = t % 1
         tval = t_mod_1[:, xp.newaxis] - shift[xp.newaxis, :]
-        indices = xp.asarray(t - t_mod_1, dtype=int, device=t.device)[:, xp.newaxis] + shift[xp.newaxis, :]
+        indices = xp.asarray(t - t_mod_1, dtype=int, device=device)[:, xp.newaxis] + shift[xp.newaxis, :]
         indices = indices % M if closed else indices + pad
         return tval, indices
 
@@ -1989,13 +1993,11 @@ class Spline:
             bm = bm[:, :n_control_points]
         else:
             nan_mask = xp.isnan(t)
-            # Needs the values of t, so it fails under jax.jit or torch.compile
-            # unless validate_input=False.
             if validate_input and bool(xp.any(nan_mask)):
                 raise ValueError("t should not contain any NaN values.")
 
             # Get the values for the basis matrix
-            tval, indices = self._compute_tval_and_indices_xp(t, shift, self.closed, self.M, self.pad, xp)
+            tval, indices = self._compute_tval_and_indices_xp(t, shift, self.closed, self.M, self.pad, xp, device)
             data = self.basis_function(xp.astype(tval, dtype), derivative=derivative)
 
             # Populate the basis matrix
@@ -3106,7 +3108,39 @@ class HermiteSpline(Spline):
             self.control_points = xp.asarray(self.control_points, device=device)
             self.tangents = xp.asarray(self.tangents, device=device)
 
-    def basis_matrix(self, t, derivative=0):
+    def basis_matrix(self, t, derivative=0, validate_input=True):
+        r"""
+        Computes the basis matrices for the control points and tangents.
+
+        Parameters
+        ----------
+        t : array API compatible array
+            The t values where the spline should be evaluated.
+        derivative : int
+            The degree of the derivative to compute.
+        validate_input : bool
+            If set to True, checks if `t` contains NaN values and raises
+            a ValueError if it does. NaN input produces invalid results.
+            However, running without validation is provided for JIT compatibilty.
+            Default value is True.
+
+        Returns
+        -------
+        bm0 : scipy.sparse.csr_array
+            The basis matrix for the control points. If the control points
+            are not numpy arrays, a dense array in the same namespace as the
+            control points is returned instead, since scipy.sparse only
+            supports numpy.
+        bm1 : scipy.sparse.csr_array
+            The basis matrix for the tangents. If the tangents are not numpy
+            arrays, a dense array in the same namespace as the tangents is
+            returned instead, since scipy.sparse only supports numpy.
+
+        Raises
+        ------
+        ValueError
+            If `t` contains NaN values and `validate_input` is True.
+        """
         xp, device = self._get_control_points_and_tangents_xp_and_device()
         t, single_value = self._convert_to_array(t, xp, device)
 
@@ -3116,16 +3150,16 @@ class HermiteSpline(Spline):
             else xp.result_type(t.dtype, self.control_points.dtype)
         )
 
-        minimum = xp.min(t)
-        maximum = xp.max(t)
-        if bool(xp.isnan(maximum)):
-            raise ValueError("t should not contain any NaN values.")
-
         bound = math.ceil(self.half_support)
         shift = xp.arange(-bound + 1, bound + 1, device=device)
         n_control_points = self.M if self.closed else self.M + 2 * self.pad
 
         if array_api_compat.is_numpy_namespace(xp):
+            minimum = xp.min(t)
+            maximum = xp.max(t)
+            if validate_input and bool(xp.isnan(maximum)):
+                raise ValueError("t should not contain any NaN values.")
+
             tval = xp.empty((len(t), len(shift)), dtype=dtype, device=device)
             indices = xp.empty((len(t), len(shift)), dtype=int, device=device)
             self._compute_tval_and_indices_numba(t, shift, self.closed, self.M, self.pad, tval, indices)
@@ -3163,30 +3197,56 @@ class HermiteSpline(Spline):
             bm1 = scipy.sparse.csr_array((data1, indices, indptr), shape=(len(t), n_control_points + 1), copy=False)
             bm1 = bm1[:, :n_control_points]
         else:
-            tval, indices = self._compute_tval_and_indices_xp(t, shift, self.closed, self.M, self.pad, xp)
-            tval = xp.astype(tval, dtype)
-            t_indices = xp.tile(xp.arange(len(t), device=device)[:, xp.newaxis], (1, tval.shape[1]))
-            tval = tval.flatten()
-            indices = indices.flatten()
-            t_indices = t_indices.flatten()
-            mask = (indices >= 0) & (indices <= (self.M - 1 + 2 * self.pad))
-            tval = tval[mask]
-            indices = indices[mask]
-            t_indices = t_indices[mask]
-            data = self.basis_function(tval, derivative=derivative)
+            nan_mask = xp.isnan(t)
+            if validate_input and bool(xp.any(nan_mask)):
+                raise ValueError("t should not contain any NaN values.")
+
+            tval, indices = self._compute_tval_and_indices_xp(t, shift, self.closed, self.M, self.pad, xp, device)
+            data = self.basis_function(xp.astype(tval, dtype), derivative=derivative)
             data0 = data[..., 0]
             data1 = data[..., 1]
-            bm0 = xp.zeros((len(t), n_control_points), dtype=data.dtype, device=device)
-            bm1 = xp.zeros((len(t), n_control_points), dtype=data.dtype, device=device)
-            bm0 = _item_set(bm0, (t_indices, indices), data0, xp)
-            bm1 = _item_set(bm1, (t_indices, indices), data1, xp)
+
+            # Populate the basis matrices using static-shape operations so that
+            # the method can be traced by jax.jit or torch.compile.
+            columns = xp.arange(n_control_points, device=device)
+            match = indices[:, :, xp.newaxis] == columns[xp.newaxis, xp.newaxis, :]
+            zero = xp.zeros((), dtype=data.dtype, device=device)
+            bm0 = xp.sum(xp.where(match, data0[:, :, xp.newaxis], zero), axis=1)
+            bm1 = xp.sum(xp.where(match, data1[:, :, xp.newaxis], zero), axis=1)
+
+            # A NaN in t gives meaningless indices and weights for its row
+            # Overwrite the whole row with NaN.
+            bm0 = xp.where(nan_mask[:, xp.newaxis], xp.asarray(xp.nan, dtype=bm0.dtype, device=device), bm0)
+            bm1 = xp.where(nan_mask[:, xp.newaxis], xp.asarray(xp.nan, dtype=bm1.dtype, device=device), bm1)
         return bm0, bm1
 
-    def __call__(self, t, derivative=0):
+    def __call__(self, t, derivative=0, validate_input=True):
+        """
+        Evaluate the spline or one of its derivatives at
+        parameter value(s) `t`.
+
+        Parameters
+        ----------
+        t : array API compatible array or float
+            A 1D array or a single float value.
+        derivative : int
+            Can be 0, 1, 2 for the spline, and its
+            first and second derivative respectively.
+        validate_input : bool
+            If set to True, checks if `t` contains NaN values and raises
+            a ValueError if it does. NaN input produces invalid results.
+            However, running without validation is provided for JIT compatibilty.
+            Default value is True.
+
+        Raises
+        ------
+        ValueError
+            If `t` contains NaN values and `validate_input` is True.
+        """
         xp, device = self._get_control_points_and_tangents_xp_and_device()
         t, single_value = self._convert_to_array(t, xp, device)
 
-        bm0, bm1 = self.basis_matrix(t, derivative=derivative)
+        bm0, bm1 = self.basis_matrix(t, derivative=derivative, validate_input=validate_input)
 
         if array_api_compat.is_torch_namespace(xp) and (
             bm0.dtype != self.control_points.dtype or bm1.dtype != self.tangents.dtype

@@ -1443,6 +1443,53 @@ def test_array_input_basis_matrix(initialised_spline_curve, is_hermite_spline, a
         assert output.shape == (len(array_t), spline.control_points.shape[0])
 
 
+@pytest.mark.parametrize("method", ["basis_matrix", "__call__"])
+def test_hermite_nan_input_validation(xp, device, closed, method):
+    spline = splinebox.spline_curves.HermiteSpline(M=4, basis_function=splinebox.CubicHermite(), closed=closed)
+    n = spline.M if closed else spline.M + 2 * spline.pad
+    spline.control_points = xp.ones((n, 2), device=device)
+    spline.tangents = xp.ones((n, 2), device=device)
+
+    t_with_nan = xp.asarray([0.0, float("nan"), 1.0], device=device)
+    with pytest.raises(ValueError):
+        getattr(spline, method)(t_with_nan)
+
+    t = xp.asarray([0.0, 1.0], device=device)
+    result = getattr(spline, method)(t, validate_input=False)
+    expected = getattr(spline, method)(t)
+    outputs = result if method == "basis_matrix" else [result]
+    expected_outputs = expected if method == "basis_matrix" else [expected]
+    for output, expected_output in zip(outputs, expected_outputs, strict=True):
+        if hasattr(output, "todense"):
+            output = output.todense()
+        if hasattr(expected_output, "todense"):
+            expected_output = expected_output.todense()
+        assert xp.allclose(output, expected_output)
+
+
+def test_hermite_spline_jax_jit(xp, device, closed):
+    if not array_api_compat.is_jax_namespace(xp):
+        pytest.skip("JAX-specific test")
+    import jax
+
+    spline = splinebox.spline_curves.HermiteSpline(M=4, basis_function=splinebox.CubicHermite(), closed=closed)
+    n = spline.M if closed else spline.M + 2 * spline.pad
+    spline.control_points = xp.arange(2 * n, device=device, dtype=xp.float64).reshape(n, 2)
+    spline.tangents = xp.arange(2 * n, device=device, dtype=xp.float64).reshape(n, 2)
+
+    t = xp.linspace(0, spline.M - 1, 9, device=device)
+    expected = spline(t, validate_input=False)
+
+    jitted_call = jax.jit(lambda t: spline(t, validate_input=False))
+    assert xp.allclose(jitted_call(t), expected)
+
+    jitted_bm = jax.jit(lambda t: spline.basis_matrix(t, validate_input=False))
+    bm0, bm1 = jitted_bm(t)
+    expected_bm0, expected_bm1 = spline.basis_matrix(t, validate_input=False)
+    assert xp.allclose(bm0, expected_bm0)
+    assert xp.allclose(bm1, expected_bm1)
+
+
 def test_single_value_input_call(initialised_spline_curve, single_value_t, xp, dtype):
     spline = initialised_spline_curve
     output = spline(single_value_t)
