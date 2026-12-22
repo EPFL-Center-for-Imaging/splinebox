@@ -6,6 +6,7 @@ Getting Started
    :hidden:
 
    padding.rst
+   backends.rst
    citation.rst
 
 Installation
@@ -40,6 +41,13 @@ To install all dependencies:
 .. code-block::
 
    pip install "splinebox[all]"
+
+To use SplineBox with PyTorch or JAX arrays, install the optional backend
+(``pip install torch`` or ``pip install jax``), or use
+``pip install "splinebox[test-torch]"`` / ``pip install "splinebox[test-jax]"``
+which also include the test dependencies.
+See :doc:`backends` for details on array backends, automatic differentiation,
+and JIT compilation.
 
 Constructing Your First Spline
 ------------------------------

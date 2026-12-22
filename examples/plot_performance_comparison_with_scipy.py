@@ -11,6 +11,8 @@ In this example, we will compare the performance of ``splinebox`` against ``scip
 We will measure the time required for each task across different numbers of knots, spline dimensionalities, and whether the spline is open or closed.
 """
 
+# sphinx_gallery_tags = ["numpy", "scipy", "performance", "2D"]
+
 import time
 
 import matplotlib.pyplot as plt

@@ -1,5 +1,9 @@
 """
 This module provides the classes necessary for constructing splines, along with all the methods required for spline fitting and inference.
+
+Spline operations are array API compatible and work with NumPy, PyTorch, and JAX arrays.
+The backend and device are inferred from the arrays passed in (for example the control points or knots), and results are returned in the same namespace and on the same device.
+On PyTorch and JAX, spline evaluation and geometric quantities are differentiable, so splines can be optimized with automatic differentiation or used inside a neural-network loss function.
 """
 
 import collections
@@ -7,30 +11,19 @@ import copy
 import itertools
 import json
 import math
+import numbers
+import re
 import warnings
 
+import array_api_compat
 import numba
 import numpy as np
-import scipy.integrate
+import scipy
 
 import splinebox.basis_functions
+from splinebox.basis_functions import _item_set
 
-GAUSS_LEGENDRE_QUADRATURE_POINTS = np.array(
-    [
-        -np.sqrt(3 / 7 + 2 / 7 * np.sqrt(6 / 5)),
-        -np.sqrt(3 / 7 - 2 / 7 * np.sqrt(6 / 5)),
-        np.sqrt(3 / 7 - 2 / 7 * np.sqrt(6 / 5)),
-        np.sqrt(3 / 7 + 2 / 7 * np.sqrt(6 / 5)),
-    ]
-)
-GAUSS_LEGENDRE_QUADRATURE_WEIGHTS = np.array(
-    [
-        (18 - np.sqrt(30)) / 36,
-        (18 + np.sqrt(30)) / 36,
-        (18 + np.sqrt(30)) / 36,
-        (18 - np.sqrt(30)) / 36,
-    ]
-)
+GAUSS_LEGENDRE_QUADRATURE_POINTS, GAUSS_LEGENDRE_QUADRATURE_WEIGHTS = np.polynomial.legendre.leggauss(5)
 
 
 def padding_function(knots, pad_length):
@@ -40,14 +33,14 @@ def padding_function(knots, pad_length):
 
     Parameters
     ----------
-    knots : numpy array
+    knots : array API compatible array
         The knots to be padded.
     pad_length : int
         The amount of padding at each end.
 
     Returns
     -------
-    padded_knots : numpy array
+    padded_knots : array API compatible array
         Array of padded knots.
 
     Notes
@@ -80,8 +73,12 @@ def padding_function(knots, pad_length):
            [3, 3],
            [3, 3]])
     """
+    xp = array_api_compat.array_namespace(knots)
+
     # Add constant padding to the ends
-    return np.pad(knots, ((pad_length, pad_length), (0, 0)), mode="edge")
+    before = xp.tile(knots[0], (pad_length, 1))
+    after = xp.tile(knots[-1], (pad_length, 1))
+    return xp.concat((before, knots, after), axis=0)
 
 
 class Spline:
@@ -96,7 +93,7 @@ class Spline:
         The basis function used to construct the spline.
     closed : boolean
         Whether or not the spline is closed, i.e. the two ends are connected.
-    control_points : np.array
+    control_points : array API compatible array
         The control points of the spline. Optional, can be provided later.
     padding_function : callable
         A function that accepts an array of knots as the first argument and
@@ -112,6 +109,23 @@ class Spline:
     RuntimeError
         If M is too small for the specified basis function.
         M must be at least as large as the support of the basis function.
+
+    Notes
+    -----
+    SplineBox supports array API compatible arrays, including NumPy, PyTorch, and JAX.
+    The array namespace and device are inferred from ``control_points`` or ``knots``.
+    All inputs (for example the parameter array ``t``) must belong to the same array
+    namespace as the control points.
+
+    With PyTorch tensors or JAX arrays, spline evaluation and derived quantities such as
+    derivatives, arc length, curvature, and active-contour energies are differentiable.
+    Gradients with respect to the control points (or any upstream parameters) can be
+    computed with ``torch.autograd`` or ``jax.grad``, and splines can be used as part of
+    a loss function of a neural network. When tracing a function with ``jax.jit`` or
+    ``torch.compile``, pass ``validate_input=False`` to :meth:`__call__` and
+    :meth:`basis_matrix`.
+
+    See :doc:`/getting_started/backends` for a complete guide and examples.
 
     Examples
     --------
@@ -154,7 +168,6 @@ class Spline:
     _wrong_array_size_msg = (
         "It looks like control_points is neither a 1 nor a 2D array. I don't know how to handle this yet."
     )
-    _no_control_points_msg = "This spline object doesn't have any control points yet."
     _unimplemented_msg = "This function is not implemented."
 
     def __init__(
@@ -188,14 +201,16 @@ class Spline:
         self._cached_segments = None
         self._cached_segment_lengths = None
 
-    def _check_control_points(self):
+    def _get_control_points_xp_and_device(self):
         """
         Most methods require control points to be set before they
         can be used. This helper function checks if the control points have been
-        set.
+        set and return the their array namespace.
         """
         if self.control_points is None:
-            raise RuntimeError(self._no_control_points_msg)
+            raise RuntimeError("This spline object doesn't have any control points yet.")
+        else:
+            return array_api_compat.array_namespace(self.control_points), array_api_compat.device(self.control_points)
 
     def __str__(self):
         closed_str = "closed" if self.closed else "open"
@@ -204,16 +219,50 @@ class Spline:
         else:
             return f"{closed_str} {self.ndim}D {self.basis_function} spline with {self.M} knots"
 
+    def _control_points_repr(self):
+        if self.control_points is not None:
+            xp, device = self._get_control_points_xp_and_device()
+            control_points_repr = repr(self.control_points)
+            control_points_repr = (
+                re.split(r",\s*dtype\b", control_points_repr)[0]
+                if "dtype" in control_points_repr
+                else control_points_repr[:-1]
+            )
+            control_points_repr = (
+                re.split(r",\s*device\b", control_points_repr)[0]
+                if "device" in control_points_repr
+                else control_points_repr
+            )
+            dtype_repr = f"{xp.__name__}.{repr(self.control_points.dtype)}"
+            if array_api_compat.is_numpy_namespace(xp):
+                control_points_repr = f"np.{control_points_repr}, dtype={dtype_repr})"
+            elif array_api_compat.is_jax_namespace(xp):
+                device_repr = f"jax.devices('{device.platform}')[{device.id}]"
+                control_points_repr = control_points_repr.replace("Array", "array")
+                control_points_repr = f"{xp.__name__}.{control_points_repr}, dtype={dtype_repr}, device={device_repr})"
+            else:
+                device_repr = f"{xp.__name__}.{repr(device)}"
+                control_points_repr = f"{xp.__name__}.{control_points_repr}, dtype={dtype_repr}, device={device_repr})"
+            return control_points_repr
+        else:
+            return "None"
+
     def __repr__(self):
-        return f"splinebox.spline_curves.Spline(M={repr(self.M)}, basis_function={repr(self.basis_function)}, closed={repr(self.closed)}, control_points=np.{repr(self.control_points)})"
+        control_points_repr = self._control_points_repr()
+
+        return f"splinebox.spline_curves.Spline(M={repr(self.M)}, basis_function={repr(self.basis_function)}, closed={repr(self.closed)}, control_points={control_points_repr})"
 
     def __eq__(self, other):
-        return (
-            self.M == other.M
-            and self.basis_function == other.basis_function
-            and self.closed == other.closed
-            and np.all(self.control_points == other.control_points)
-        )
+        if self.control_points is not None and other.control_points is not None:
+            # Both splines have control points
+            xp, device = self._get_control_points_xp_and_device()
+            if not xp.all(self.control_points == other.control_points):
+                return False
+        elif (self.control_points is None) != (other.control_points is None):
+            # Only one spline has control points
+            return False
+        # The control points match check the remaining attributes
+        return self.M == other.M and self.basis_function == other.basis_function and self.closed == other.closed
 
     @property
     def control_points(self):
@@ -231,7 +280,8 @@ class Spline:
     @control_points.setter
     def control_points(self, values):
         if values is not None:
-            values = np.array(values)
+            if not array_api_compat.is_array_api_obj(values):
+                values = np.array(values)
             if values.ndim != 2:
                 raise ValueError(
                     "The control point array has to be 2D. The first dimension encodes the control points and the second corresponds to the dimensionality of the codomain of the spline."
@@ -261,15 +311,20 @@ class Spline:
         ValueError
             If the number of knots doesn't match :attr:`~splinebox.spline_curves.Spline.M`.
         """
+        xp, device = self._get_control_points_xp_and_device()
         if self.padding_function is None and not self.closed:
-            t = np.arange(-self.pad, self.M + self.pad)
+            t = xp.arange(-self.pad, self.M + self.pad, device=device)
         else:
-            t = np.arange(self.M)
+            t = xp.arange(self.M, device=device)
         return self(t)
 
     @knots.setter
     def knots(self, values):
-        knots = np.array(values)
+        if not array_api_compat.is_array_api_obj(values):
+            raise ValueError(
+                "The knots have to be provided as an array API compatible array, e.g. numpy array, torch tensor, ..."
+            )
+        knots = values
         if knots.ndim != 2:
             raise ValueError(
                 "The knots array has to be 2D. The first dimension encodes the knots and the second corresponds to the dimensionality of the codomain of the spline."
@@ -415,16 +470,28 @@ class Spline:
     @property
     def _segments(self):
         if self._cached_segments is None:
+            xp, device = self._get_control_points_xp_and_device()
+            dtype = (
+                self.control_points.dtype
+                if xp.isdtype(self.control_points.dtype, kind="real floating")
+                else xp.asarray(1.0).dtype
+            )
             if self.closed:
-                self._cached_segments = np.arange(
-                    0, self.M + self.integration_segment_size / 10, self.integration_segment_size
+                self._cached_segments = xp.arange(
+                    0,
+                    self.M + self.integration_segment_size / 10,
+                    self.integration_segment_size,
+                    device=device,
+                    dtype=dtype,
                 )
             else:
                 self._cached_segments = (
-                    np.arange(
+                    xp.arange(
                         0,
                         self.M - 1 + 2 * (self.pad + self.half_support) + self.integration_segment_size / 10,
                         self.integration_segment_size,
+                        device=device,
+                        dtype=dtype,
                     )
                     - self.pad
                     - self.half_support
@@ -434,14 +501,23 @@ class Spline:
     @property
     def _segment_lengths(self):
         if self._cached_segment_lengths is None:
-            tvals = np.add.outer(
-                (self._segments[:-1] + self._segments[1:]) / 2,
-                GAUSS_LEGENDRE_QUADRATURE_POINTS / (2 / self.integration_segment_size),
+            xp, device = self._get_control_points_xp_and_device()
+            dtype = (
+                self._segments.dtype
+                if xp.isdtype(self._segments.dtype, kind="real floating")
+                else xp.asarray(1.0).dtype
+            )
+            tvals = xp.expand_dims((self._segments[:-1] + self._segments[1:]) / 2, axis=1) + xp.expand_dims(
+                xp.asarray(GAUSS_LEGENDRE_QUADRATURE_POINTS, dtype=dtype, device=device)
+                / (2 / self.integration_segment_size),
+                axis=0,
             )
             function_values = self(tvals.flatten(), derivative=1).reshape(*tvals.shape, -1)
-            function_values = np.linalg.norm(function_values, axis=-1)
+            function_values = xp.linalg.vector_norm(function_values, axis=-1)
             self._cached_segment_lengths = (
-                function_values @ GAUSS_LEGENDRE_QUADRATURE_WEIGHTS / (2 / self.integration_segment_size)
+                function_values
+                @ xp.asarray(GAUSS_LEGENDRE_QUADRATURE_WEIGHTS, dtype=dtype, device=device)
+                / (2 / self.integration_segment_size)
             )
         return self._cached_segment_lengths
 
@@ -451,63 +527,28 @@ class Spline:
         return min(diff, self.M - diff)
 
     def _gauss_legendre_quadrature_for_h123(self, func, kwargs):
-        upper_bound = self.M if self.closed else self.M - 1
-        segments = np.arange(
-            0,
-            upper_bound + self.integration_segment_size / 10,
-            self.integration_segment_size,
-        )
-        tvals = np.add.outer(
-            (segments[:-1] + segments[1:]) / 2,
-            GAUSS_LEGENDRE_QUADRATURE_POINTS / (2 / self.integration_segment_size),
-        )
+        tvals, weights = self._quadrature_tvals_and_weights(array_api_compat.numpy, None)
         function_values = func(tvals, **kwargs)
-        res = math.fsum(function_values @ GAUSS_LEGENDRE_QUADRATURE_WEIGHTS / (2 / self.integration_segment_size))
+        res = math.fsum(function_values @ weights)
         return res
 
-    def _reparametrisation_quadrature(self, c):
-        """
-        Computes the raw curvilinear reparametrisation energy integral
-        and related quantities using Gauss-Legendre quadrature over the
-        same parameter range as the curvilinear reparametrisation energy.
-
-        Parameters
-        ----------
-        c : float
-            Desired squared speed.
-
-        Returns
-        -------
-        integral : float
-            The raw integral int (|r'|**2 - c)**2 dt.
-        linear_term : float
-            The integral int (|r'|**2 - c) dt.
-        arc_length_gradient : numpy.ndarray
-            The gradient of the arc length with respect to the control
-            points, array of shape ``(n_control_points, ndim)``.
-        """
+    def _quadrature_tvals_and_weights(self, xp, device):
+        """Gauss-Legendre quadrature nodes and weights over the spline's parameter range."""
+        dtype = xp.result_type(self.control_points, xp.float32)
         upper_bound = self.M if self.closed else self.M - 1
-        segments = np.arange(
+        segments = xp.arange(
             0,
             upper_bound + self.integration_segment_size / 10,
             self.integration_segment_size,
+            device=device,
+            dtype=dtype,
         )
-        tvals = np.add.outer(
-            (segments[:-1] + segments[1:]) / 2,
-            GAUSS_LEGENDRE_QUADRATURE_POINTS / (2 / self.integration_segment_size),
+        node_scale = 2 / self.integration_segment_size
+        tvals = xp.expand_dims((segments[:-1] + segments[1:]) / 2, axis=1) + xp.expand_dims(
+            xp.asarray(GAUSS_LEGENDRE_QUADRATURE_POINTS, device=device, dtype=dtype) / node_scale, axis=0
         )
-        weights = GAUSS_LEGENDRE_QUADRATURE_WEIGHTS / (2 / self.integration_segment_size)
-        t = tvals.flatten()
-        r_prime = self(t, derivative=1).reshape(*tvals.shape, -1)
-        unit_tangents = np.nan_to_num(r_prime / np.linalg.norm(r_prime, axis=-1)[..., np.newaxis])
-        basis_derivatives = self.basis_matrix(t, derivative=1).todense().reshape(*tvals.shape, -1)
-        squared_speeds = np.sum(r_prime**2, axis=-1)
-        integral = math.fsum(np.sum((squared_speeds - c) ** 2 * weights, axis=-1))
-        linear_term = math.fsum(np.sum((squared_speeds - c) * weights, axis=-1))
-        arc_length_gradient = np.einsum(
-            "snl,snx->lx", basis_derivatives, unit_tangents * weights[np.newaxis, :, np.newaxis]
-        )
-        return integral, linear_term, arc_length_gradient
+        weights = xp.asarray(GAUSS_LEGENDRE_QUADRATURE_WEIGHTS, device=device, dtype=dtype) / node_scale
+        return tvals, weights
 
     def _periodicity(self, t):
         t[t > self.M - self.half_support] -= self.M
@@ -715,7 +756,7 @@ class Spline:
             json.dump(self._to_dict(version), f, indent=2)
 
     @classmethod
-    def from_json(cls, path):
+    def from_json(cls, path, xp=array_api_compat.numpy, dtype=None, device=None):
         """
         Constructs a spline from a json file that was saved using
         :meth:`splinebox.spline_curves.Spline.to_json`.
@@ -724,6 +765,15 @@ class Spline:
         ----------
         path : str or pathlib.Path
             Path to the json file.
+        xp : array_api_compat namespace, Optional
+            The array library for the control points and tangents.
+            Default is NumPy.
+        dtype : xp.dtype, Optional
+            The data type for the control points and tangents.
+            Default is ``None``.
+        device : xp.device, Optional
+            The device on which the array is created.
+            Default is ``None``.
 
         Examples
         --------
@@ -731,12 +781,12 @@ class Spline:
         >>> splinebox.Spline.from_json(path_to_single_spline_json)
         splinebox.spline_curves.Spline(M=3, basis_function=splinebox.basis_functions.B1(), closed=True, control_points=np.array([[0.8, 1.2],
                [0.7, 1.5],
-               [1.1, 0.3]]))
+               [1.1, 0.3]], dtype=array_api_compat.numpy.dtype('float64')))
 
         """
         with open(path) as f:
             data = json.load(f)
-        data = _prepared_dict_for_constructor(data)
+        data = _prepared_dict_for_constructor(data, xp, dtype, device)
         return cls(**data)
 
     def draw(self, x, y):
@@ -746,15 +796,15 @@ class Spline:
 
         Parameters
         ----------
-        x : numpy array
+        x : array API compatible array
             A 1D array containing the x values of the grid of points.
-        y : numpy array
+        y : array API compatible array
             A 1D array containing the y values of the grid of points.
 
         Returns
         -------
-        drawing : numpy array
-            A 2D numpy array of float values.
+        drawing : array API compatible array
+            A 2D array of float values.
             The values indicate the following:
             0.0 -> pixel centre lies outside the closed spline.
             0.5 -> pixel centre lies on the spline.
@@ -796,7 +846,7 @@ class Spline:
         >>> plt.plot(vals[:, 0], vals[:, 1])  # doctest: +SKIP
         >>> plt.show()  # doctest: +SKIP
         """
-        self._check_control_points()
+        xp, device = self._get_control_points_xp_and_device()
 
         if self.ndim != 2:
             raise RuntimeError("draw() can only be used with 2D curves")
@@ -804,7 +854,7 @@ class Spline:
         if not self.closed:
             raise RuntimeError("draw() can only be used with closed curves.")
 
-        xx, yy = np.meshgrid(x, y)
+        xx, yy = xp.meshgrid(x, y)
         result = self.is_inside(xx.flatten(), yy.flatten())
         return result.reshape(xx.shape)
 
@@ -822,22 +872,22 @@ class Spline:
         .. math::
             \frac{d \theta}{dt} = \frac{1}{r^2} \left( x\frac{dy}{dt} - y\frac{dx}{dt} \right) \text{, where } r^2 = x^2 + y^2
         """
-        self._check_control_points()
+        xp, device = self._get_control_points_xp_and_device()
         if self.ndim != 2:
             raise RuntimeError("dtheta() is only defined for 2D curves.")
-        t, single_value = self._convert_to_array(t)
+        t, single_value = self._convert_to_array(t, xp, device)
         r = self(t)
         dr = self(t, derivative=1)
         if r.ndim == 1:
-            r = r[np.newaxis, :]
+            r = r[xp.newaxis, :]
             dr = dr[np.newaxis, :]
-        r2 = np.linalg.norm(r, axis=1) ** 2
+        r2 = xp.linalg.norm(r, axis=1) ** 2
         val = (1.0 / r2) * (r[:, 0] * dr[:, 1] - r[:, 1] * dr[:, 0])
         # Happens if the spline is not differentiable in this location
         # or when the point is at the origin
         # The solution to return 0 is a bit of a hack but works in practice with
         # the numerical integration
-        val = np.nan_to_num(val)
+        val = xp.nan_to_num(val)
         if single_value:
             val = val[0]
         return val
@@ -857,14 +907,14 @@ class Spline:
 
         Parameters
         ----------
-        x : numpy.ndarray or float
+        x : array API compatible array or float
             x coordinate(s) of point(s)
-        y : numpy.ndarray or float
+        y : array API compatible array or float
             y coordinate(s) of point(s)
 
         Returns
         -------
-        val : float
+        val : float or array API compatible array
             1 if the point is inside, 0.5 if its on the curve and 0 if it is outside the curve.
 
         Examples
@@ -891,29 +941,48 @@ class Spline:
         """
         if not self.closed:
             raise RuntimeError("isInside() can only be used with closed curves.")
-        self._check_control_points()
+
+        xp, device = self._get_control_points_xp_and_device()
+
         if self.ndim != 2:
             raise RuntimeError("isInside() can only be used with 2D curves.")
 
-        if isinstance(x, (float, int)):
-            x = np.array([x])
-        if isinstance(y, (float, int)):
-            y = np.array([y])
+        if isinstance(x, numbers.Number):
+            x = xp.asarray([x], device=device)
+        if isinstance(y, numbers.Number):
+            y = xp.asarray([y], device=device)
+
+        if array_api_compat.array_namespace(x) is not xp or array_api_compat.array_namespace(y) is not xp:
+            raise TypeError(
+                f"The control points are a {xp.__name__.split('.')[-1]} array but "
+                f"x is a {array_api_compat.array_namespace(x).__name__.split('.')[-1]} array "
+                f"and y is a {array_api_compat.array_namespace(y).__name__.split('.')[-1]} array."
+            )
+
         if not np.allclose(x.shape, y.shape):
             raise ValueError("x and y need to have the same shape")
 
-        results = np.zeros(x.shape)
-        for coord, point in enumerate(np.stack([x, y], axis=-1)):
+        results = xp.zeros(x.shape, device=device)
+        tvals, weights = self._quadrature_tvals_and_weights(xp, device)
+        for coord, point in enumerate(xp.stack([x, y], axis=-1)):
             spline_copy = self.copy()
             spline_copy.translate(-point)
-            winding_number = scipy.integrate.quad(spline_copy.dtheta, 0, spline_copy.M)[0]
-            if np.abs(np.abs(winding_number) - 2 * np.pi) < 1e-6:
-                results[coord] = 1
-            elif np.abs(winding_number) > 1e-6:
-                results[coord] = 0.5
+            theta = spline_copy.dtheta(tvals.flatten()).reshape(tvals.shape)
+            winding_number = xp.sum(theta @ weights)
+            if xp.abs(xp.abs(winding_number) - 2 * xp.pi) < 1e-6:
+                results = _item_set(results, coord, 1, xp)
+            elif xp.abs(winding_number) > 1e-6:
+                results = _item_set(results, coord, 0.5, xp)
             else:
-                results[coord] = 0
-        results = np.squeeze(results)
+                results = _item_set(results, coord, 0, xp)
+
+        # Squeeze out all dimension that are 1
+        axes = tuple(i for i, size in enumerate(results.shape) if size == 1)
+        if axes:
+            results = xp.squeeze(
+                results,
+            )
+
         if results.ndim == 0:
             return float(results)
         return results
@@ -925,7 +994,7 @@ class Spline:
 
         Parameters
         ----------
-        points : numpy.ndarray
+        points : array API compatible array
             The data points that should be fit.
         boundary_condition : str
             Specifies how to handle the ends of open splines.
@@ -933,6 +1002,14 @@ class Spline:
             'free' (default): No restrictions.
             'clamped': First derivative is zero at the ends.
             'natural': Second derivative is zero at the ends.
+
+        Notes
+        -----
+        The fit is computed with SciPy's sparse least-squares solver on the CPU and the
+        resulting control points are converted back to the namespace and device of
+        ``points``. The solver is not differentiable and cannot be compiled with
+        ``jax.jit`` or ``torch.compile``. To use a spline inside a differentiable or
+        JIT-compiled function, set its control points directly and evaluate the spline.
 
         Examples
         --------
@@ -956,7 +1033,13 @@ class Spline:
                [ 8.   ,  2.811],
                [10.333, -4.283]])
         """
-        if len(points) < self.M + 2 * self.pad:
+        if not array_api_compat.is_array_api_obj(points):
+            raise TypeError("points has to be an array api compatible object, e.g. numpy array, torch tensor, ...")
+        xp = array_api_compat.array_namespace(points)
+        device = array_api_compat.device(points)
+
+        n_points = len(points)
+        if n_points < self.M + 2 * self.pad:
             raise RuntimeError(
                 f"You provided too few points. For the fit to have a unique solution you need to provide at least as many points as your spline has control points (including padding). This spline has {self.M}+{2 * self.pad}(padding) control points but you provided {len(points)} points. Consider providing more points or reducing the number of knots M. If the number of points is equal to M, consider using `spline.knots = points` instead of fitting."
             )
@@ -965,7 +1048,14 @@ class Spline:
                 "The points should be provided as a 2D array, with the first dimension encoding the different data points and the second dimension encoding the dimensionality of the data points."
             )
 
-        n_points = len(points)
+        # We do the fit in numpy to be able to exploit scipy's sparse arrays
+        if array_api_compat.is_jax_namespace(xp):
+            import jax
+
+            cpu_device = jax.devices("cpu")[0]
+        else:
+            cpu_device = "cpu"
+        points = np.array(array_api_compat.to_device(points, cpu_device))
         n_control_points = self.M if self.closed else self.M + 2 * self.pad
 
         t = np.linspace(0, self.M, n_points + 1)[:-1] if self.closed else np.linspace(0, self.M - 1, n_points)
@@ -974,7 +1064,7 @@ class Spline:
         shift = np.arange(-bound + 1, bound + 1)
         tval = np.empty((len(t), len(shift)), dtype=float)
         indices = np.empty((len(t), len(shift)), dtype=int)
-        self._compute_tval_and_indices(t, shift, self.closed, self.M, self.pad, tval, indices)
+        self._compute_tval_and_indices_numba(t, shift, self.closed, self.M, self.pad, tval, indices)
 
         row = np.repeat(np.arange(indices.shape[0]), indices.shape[1])
         col = indices.flatten()
@@ -989,8 +1079,7 @@ class Spline:
                 data = data[mask]
             basis_function_values = scipy.sparse.csr_array((data, (row, col)), shape=(n_points, n_control_points))
 
-            if self.control_points is None:
-                self.control_points = np.empty((n_control_points, points.shape[1]))
+            self.control_points = np.empty((n_control_points, points.shape[1]))
             for i in range(self.ndim):
                 self.control_points[:, i] = scipy.sparse.linalg.lsqr(basis_function_values, points[:, i])[0]
         elif boundary_condition in ("clamped", "natural"):
@@ -1018,10 +1107,9 @@ class Spline:
             )
             basis_function_values = scipy.sparse.csr_array((data, (row, col)), shape=(n_points, n_control_points - 2))
 
-            if self.control_points is None:
-                if points.ndim == 1:
-                    points = points[:, np.newaxis]
-                self.control_points = np.empty((n_control_points, points.shape[1]))
+            if points.ndim == 1:
+                points = points[:, np.newaxis]
+            self.control_points = np.empty((n_control_points, points.shape[1]))
             for i in range(self.ndim):
 
                 self.control_points[1:-1, i] = scipy.sparse.linalg.lsqr(basis_function_values, points[:, i])[0]
@@ -1038,13 +1126,26 @@ class Spline:
         else:
             raise ValueError(f"Unknown boundary_conditions {boundary_condition}")
 
+        # Convert to the correct array type
+        if not array_api_compat.is_numpy_namespace(xp):
+            self.control_points = xp.asarray(self.control_points, device=device)
+
     def _gauss_legendre_quadrature(self, a, b):
-        tvals = np.outer((b - a) / 2, GAUSS_LEGENDRE_QUADRATURE_POINTS) + (a + b)[:, np.newaxis] / 2
+        xp, device = self._get_control_points_xp_and_device()
+        dtype = xp.result_type(self.control_points, a, b)
+        if not xp.isdtype(dtype, kind="real floating"):
+            dtype = xp.asarray(1.0).dtype
+        tvals = (
+            xp.outer((b - a) / 2, xp.asarray(GAUSS_LEGENDRE_QUADRATURE_POINTS, dtype=dtype, device=device))
+            + (a + b)[:, np.newaxis] / 2
+        )
         function_values = self(tvals.flatten(), derivative=1)
         function_values = function_values.reshape(*tvals.shape, -1)
-        function_values = np.linalg.norm(function_values, axis=-1)
-        result = function_values @ GAUSS_LEGENDRE_QUADRATURE_WEIGHTS * (b - a) / 2
-        result[a == b] = 0
+        function_values = xp.linalg.vector_norm(function_values, axis=-1)
+        result = (
+            function_values @ xp.asarray(GAUSS_LEGENDRE_QUADRATURE_WEIGHTS, dtype=dtype, device=device) * (b - a) / 2
+        )
+        result = xp.where(a == b, 0, result)
         return result
 
     def arc_length(self, stop=None, start=0):
@@ -1058,14 +1159,14 @@ class Spline:
 
         Parameters
         ----------
-        stop : np.array / float (optional)
+        stop : array API compatible array or float (optional)
             Stop point(s) in parameter space.
-        start : np.array / float (optional)
+        start : array API compatible array or float (optional)
             Start point(s) in parameter space.
 
         Returns
         -------
-        arc_length : float or numpy array of floats
+        arc_length : float or array API compatible array of floats
             The arc length(s) between start and stop.
 
         Examples
@@ -1090,113 +1191,86 @@ class Spline:
         >>> spline.arc_length(np.arange(M - 1), np.arange(1, M))
         array([4.982, 5.288, 3.09 , 3.675])
         """
-        self._check_control_points()
+        xp, device = self._get_control_points_xp_and_device()
 
         if stop is None:
             stop = self.M if self.closed else self.M - 1
 
-        start, start_single_value = self._convert_to_array(start)
-        stop, stop_single_value = self._convert_to_array(stop)
+        start, start_single_value = self._convert_to_array(start, xp, device)
+        stop, stop_single_value = self._convert_to_array(stop, xp, device)
 
         single_value = start_single_value and stop_single_value
 
         if not single_value:
             if start_single_value:
-                start = np.repeat(start, len(stop))
+                start = xp.repeat(start, len(stop))
             elif stop_single_value:
-                stop = np.repeat(stop, len(start))
+                stop = xp.repeat(stop, len(start))
             else:
                 if len(stop) != len(start):
                     raise ValueError(
                         "If you provide array like objects for start and stop, they need to have the same length."
                     )
-        bounds = np.stack([start, stop], axis=-1)
-        bounds = np.sort(bounds, axis=-1)
+        bounds = xp.stack([start, stop], axis=-1)
+        bounds = xp.sort(bounds, axis=-1)
 
-        start_segment_indices = np.searchsorted(self._segments, bounds[:, 0], side="left")
-        stop_segment_indices = np.searchsorted(self._segments, bounds[:, 1], side="right") - 1
-        initial_segment_lengths = self._gauss_legendre_quadrature(bounds[:, 0], self._segments[start_segment_indices])
-        final_segment_lengths = self._gauss_legendre_quadrature(self._segments[stop_segment_indices], bounds[:, 1])
+        dtype = xp.result_type(self.control_points, bounds)
+        if not xp.isdtype(dtype, kind="real floating"):
+            dtype = xp.asarray(1.0).dtype
 
-        arc_lengths = np.empty(len(bounds))
-        for i, (initial_segment_length, final_segment_length) in enumerate(
-            zip(initial_segment_lengths, final_segment_lengths)
-        ):
-            if start_segment_indices[i] > stop_segment_indices[i]:
-                # Happens when both bounds are within the same segment
-                arc_lengths[i] = self._gauss_legendre_quadrature(
-                    np.array([bounds[i, 0]]),
-                    np.array([bounds[i, 1]]),
-                )[0]
-            else:
-                segment_sum = math.fsum(self._segment_lengths[start_segment_indices[i] : stop_segment_indices[i]])
-                arc_lengths[i] = segment_sum + initial_segment_length + final_segment_length
+        # The spline caches the arc lengths of segments of the spline
+        # use them to compute the majority of the lengths and then add
+        # the initial and final bits.
+        start_segment_idx = xp.searchsorted(self._segments, bounds[:, 0], side="left")
+        stop_segment_idx = xp.searchsorted(self._segments, bounds[:, 1], side="right") - 1
+        initial_segment_lens = self._gauss_legendre_quadrature(bounds[:, 0], self._segments[start_segment_idx])
+        final_segment_lens = self._gauss_legendre_quadrature(self._segments[stop_segment_idx], bounds[:, 1])
 
-        if single_value:
-            arc_lengths = arc_lengths[0]
-        return arc_lengths
+        cumulative = xp.concat(
+            (
+                xp.zeros((1,), dtype=self._segment_lengths.dtype, device=device),
+                xp.cumsum(self._segment_lengths, axis=0),
+            ),
+            axis=0,
+        )
 
-    def _length_to_parameter_recursion(
-        self, s, current_value, lower_bound, upper_bound, intermediate_results=None, atol=1e-4
-    ):
-        """
-        Convert the given arc length s on the curve to a value in parameter space.
-        This is done recursively, i.e. check if the point is before or after halfway
-        and repeat. It uses binary search.
+        within_one_segment = start_segment_idx > stop_segment_idx
+        safe_stop = xp.where(within_one_segment, start_segment_idx, stop_segment_idx)
+        middle = cumulative[safe_stop] - cumulative[start_segment_idx]
+        middle = xp.where(within_one_segment, xp.zeros_like(middle), middle)
+        arc_lens = initial_segment_lens + middle + final_segment_lens
 
-        Parameters
-        ----------
-        s : float
-            Arc length on the spline.
-        current_value : float
-            The arc length to the lower bound.
-        lower_bound : float
-            Lower limit in parameter space.
-        upper_bound : float
-            Upper limit in parameter space.
-        intermediate_results : list
-            A list where all computed length parameter pairs are stored.
-            This can be used to initialise subsequent conversions more efficiently.
-        atol : float
-            Absolute precision to which the length is matched.
+        # Compute the length using Gauss Legendre quadrature when
+        # start and stop are contained in a single segment.
+        if bool(xp.any(within_one_segment)):
+            idx = xp.nonzero(within_one_segment)[0]
+            integral = self._gauss_legendre_quadrature(bounds[idx, 0], bounds[idx, 1])
+            arc_lens = _item_set(arc_lens, idx, integral, xp)
 
-        Returns
-        -------
-        t : float
-            The parameter value for the given length `s`.
-        """
-        midpoint = lower_bound + (upper_bound - lower_bound) / 2
-        midpoint_length = current_value + self.arc_length(lower_bound, midpoint)
-        if intermediate_results is not None:
-            intermediate_results.append((midpoint, midpoint_length))
+        return arc_lens[0] if single_value else arc_lens
 
-        if np.isclose(s, midpoint_length, atol=atol, rtol=0):
-            return midpoint
-        elif s < midpoint_length:
-            return self._length_to_parameter_recursion(
-                s, current_value, lower_bound, midpoint, intermediate_results, atol
-            )
-        else:
-            return self._length_to_parameter_recursion(
-                s, midpoint_length, midpoint, upper_bound, intermediate_results, atol
-            )
-
-    def arc_length_to_parameter(self, s, atol=1e-4):
+    def arc_length_to_parameter(self, s, atol=None):
         """
         Convert the arc length `s` to the corresponding value in parameter space.
 
         Parameters
         ----------
-        s : float or np.array
+        s : float or array API compatible array
             Length on curve.
         atol : float
             The absolute error tolerance.
 
         Returns
         -------
-        parameter : float or numpy array of floats
+        parameter : float or array API compatible array of floats
             The parameter value whose arc length distance is :code:`s` from the
             start of the spline.
+
+        Notes
+        -----
+        If the spline has zero length, only :code:`s = 0` is valid and maps to
+        parameter :code:`0`. Positive values of :code:`s` raise a
+        :class:`ValueError`.
 
         Examples
         --------
@@ -1209,46 +1283,90 @@ class Spline:
         >>> spline.arc_length(0, 2.12)  # doctest: +NUMBER
         2.2
         """
-        self._check_control_points()
-        s, single_value = self._convert_to_array(s)
-        sort_indices = np.argsort(s)
-        results = np.zeros_like(s, dtype=float)
-
-        current_value = 0
-        lower_bound = 0
-        upper_bound = self.M if self.closed else self.M - 1
-        intermediate_results = []
-
-        total_length = self.arc_length()
-
-        def upper_bound_key_func(x):
-            diff = x[1] - s[i]
-            if diff < 0:
-                return np.inf
-            return diff
-
-        for i in sort_indices:
-            if s[i] < 0:
-                raise ValueError("The arc length s cannot be negative.")
-            if s[i] > total_length:
-                raise ValueError("The arc length s cannot be larger than the length of the spline.")
-            if len(intermediate_results) > 0:
-                upper_bound, upper_bound_len = min(intermediate_results, key=upper_bound_key_func)
-                if s[i] > upper_bound_len:
-                    upper_bound = self.M if self.closed else self.M - 1
-
-            results[i] = self._length_to_parameter_recursion(
-                s[i], current_value, lower_bound, upper_bound, intermediate_results, atol=atol
+        if atol is not None:
+            warnings.warn(
+                "atol is deprecated and will be removed in a future release.", DeprecationWarning, stacklevel=1
             )
 
-            lower_bound = results[i]
-            _, current_value = min(intermediate_results, key=lambda x: abs(x[0] - lower_bound))
+        xp, device = self._get_control_points_xp_and_device()
+        s, single_value = self._convert_to_array(s, xp, device)
 
-        if single_value:
-            results = results[0]
-        return results
+        dtype = xp.result_type(self.control_points, s)
+        if not xp.isdtype(dtype, kind="real floating"):
+            dtype = xp.asarray(1.0).dtype
+        s = xp.astype(s, dtype)
 
-    def curvilinear_reparametrisation_energy(self, atol=1e-6, rtol=1e-6, c=None):
+        total_length = self.arc_length()
+        t_max = self.M if self.closed else self.M - 1
+        segs = self._segments
+        seg_lens = self._segment_lengths
+
+        if bool(xp.any(s < 0)):
+            raise ValueError("The arc length s cannot be negative.")
+
+        if bool(total_length == 0):
+            if bool(xp.any(s > 0)):
+                raise ValueError("The spline has zero length; only s=0 can be converted to a parameter.")
+            zeros = xp.zeros_like(s)
+            return zeros[0] if single_value else zeros
+
+        margin = len(seg_lens) * xp.finfo(dtype).eps * total_length
+        if bool(xp.any(s > total_length + margin)):
+            raise ValueError("The arc length s cannot be larger than the length of the spline.")
+
+        # Match the boundary handling of arc_length: the first and last
+        # intervals are partial segments that are integrated explicitly.
+        start_segment_idx = xp.searchsorted(segs, 0, side="left")  # first node >= 0
+        stop_segment_idx = xp.searchsorted(segs, t_max, side="right") - 1  # last node <= t_max
+
+        zero = xp.zeros((1,), dtype=dtype, device=device)
+        t_max_arr = xp.asarray([t_max], dtype=dtype, device=device)
+        initial_segment_len = self._gauss_legendre_quadrature(
+            zero, xp.astype(segs[start_segment_idx : start_segment_idx + 1], dtype)
+        )
+        final_segment_len = self._gauss_legendre_quadrature(
+            xp.astype(segs[stop_segment_idx : stop_segment_idx + 1], dtype), t_max_arr
+        )
+
+        knots = xp.concat(
+            (
+                zero,
+                xp.astype(segs[start_segment_idx : stop_segment_idx + 1], dtype),
+                t_max_arr,
+            ),
+            axis=0,
+        )
+        piece_lengths = xp.concat(
+            (
+                initial_segment_len,
+                xp.astype(seg_lens[start_segment_idx:stop_segment_idx], dtype),
+                final_segment_len,
+            ),
+            axis=0,
+        )
+        cumulative = xp.concat((zero, xp.cumsum(piece_lengths, axis=0)), axis=0)
+
+        # Find the bounds for each s based on the segments
+        idx = xp.searchsorted(cumulative, s, side="right") - 1
+        idx = xp.clip(idx, 0, len(knots) - 2)
+        lo = knots[idx]
+        hi = knots[idx + 1]
+        target = s - cumulative[idx]
+        base = lo
+
+        n_iter = max(1, int(math.ceil(math.log2(self.integration_segment_size / margin))))
+        for _ in range(n_iter):
+            mid = (lo + hi) / 2
+            mid_len = self._gauss_legendre_quadrature(base, mid)
+            below = mid_len < target
+            lo = xp.where(below, mid, lo)
+            hi = xp.where(below, hi, mid)
+
+        result = (lo + hi) / 2
+
+        return result[0] if single_value else result
+
+    def curvilinear_reparametrisation_energy(self, atol=None, rtol=None, c=None):
         """
         This energy can be used to enforce equal spacing of the knots.
 
@@ -1264,13 +1382,11 @@ class Spline:
         Parameters
         ----------
         atol : float
-            The absolute accuracy for the integration.
-            Default is 1e-6.
-            For details see scipy.integrate.quad_.
+            Deprecated and ignored. The integral is computed with a fixed
+            composite Gauss-Legendre rule.
         rtol : float
-            The relative accuracy for the integration.
-            Default is 1e-6.
-            For details see scipy.integrate.quad_.
+            Deprecated and ignored. The integral is computed with a fixed
+            composite Gauss-Legendre rule.
         c : float
             The desired squared speed of the spline.
             If not provided, it is derived from the arc length as
@@ -1281,26 +1397,25 @@ class Spline:
         -------
         energy : float
             The curvilinear reparametrisation energy of the spline.
-
-        .. _scipy.integrate.quad: https://docs.scipy.org/doc/scipy-1.14.0/reference/generated/scipy.integrate.quad.html
         """
-        arc_length = self.arc_length()
+        if atol is not None or rtol is not None:
+            warnings.warn(
+                "atol and rtol are deprecated and will be removed in the next release",
+                category=DeprecationWarning,
+                stacklevel=1,
+            )
+        xp, device = self._get_control_points_xp_and_device()
         scale_invariant = c is None
         if scale_invariant:
+            arc_length = self.arc_length()
             c = (arc_length / self.M) ** 2
-        upper_limit = self.M if self.closed else self.M - 1
-        integral = scipy.integrate.quad(
-            lambda t: (np.linalg.norm(np.nan_to_num(self(t, derivative=1))) ** 2 - c) ** 2,
-            0,
-            upper_limit,
-            epsabs=atol,
-            epsrel=rtol,
-            maxp1=50,
-            limit=100,
-        )
+        tvals, weights = self._quadrature_tvals_and_weights(xp, device)
+        r_prime = self(tvals.flatten(), derivative=1).reshape(*tvals.shape, -1)
+        squared_speeds = xp.sum(xp.nan_to_num(r_prime) ** 2, axis=-1)
+        integral = xp.sum((squared_speeds - c) ** 2 * weights)
         if scale_invariant:
-            return integral[0] / arc_length**4
-        return integral[0]
+            return integral / arc_length**4
+        return integral
 
     def curvilinear_reparametrization_energy(self, atol=1e-6, rtol=1e-6, c=None):
         """
@@ -1324,13 +1439,13 @@ class Spline:
 
         Parameters
         ----------
-        t : float or numpy array
+        t : float or array API compatible array
             The parameter value(s) at which the curvature
             should be calculated.
 
         Returns
         -------
-        k : float or numpy array
+        k : float or array API compatible array
             The curvature value.
 
         Examples
@@ -1339,25 +1454,29 @@ class Spline:
         >>> spline = splinebox.Spline(M=M, basis_function=splinebox.Exponential(M), closed=False)
         >>> spline.knots = np.array([[0, 0], [1, 1], [2, 0], [2.5, -0.5], [3, 0]])
         >>> spline.curvature([1, 3])
-        array([ 2.234, -4.104])
+        array([ 2.035, -3.616])
         """
-        self._check_control_points()
-        t, single_value = self._convert_to_array(t)
+        xp, device = self._get_control_points_xp_and_device()
+        t, single_value = self._convert_to_array(t, xp, device)
         first_deriv = self(t, derivative=1)
         second_deriv = self(t, derivative=2)
         if first_deriv.shape[1] == 1:
             # This assumes a uniform spline, i.e. the derivative of t is constant.
-            first_deriv = np.stack([first_deriv[:, 0], np.ones(len(t))], axis=-1)
-            second_deriv = np.stack([second_deriv[:, 0], np.zeros(len(t))], axis=-1)
-        norm_first_deriv = np.linalg.norm(first_deriv, axis=1)
-        norm_second_deriv = np.linalg.norm(second_deriv, axis=1)
+            first_deriv = xp.stack(
+                [first_deriv[:, 0], xp.ones(len(t), dtype=first_deriv.dtype, device=device)], axis=-1
+            )
+            second_deriv = xp.stack(
+                [second_deriv[:, 0], xp.zeros(len(t), dtype=second_deriv.dtype, device=device)], axis=-1
+            )
+        norm_first_deriv = xp.linalg.vector_norm(first_deriv, axis=1)
+        norm_second_deriv = xp.linalg.vector_norm(second_deriv, axis=1)
         if first_deriv.shape[1] == 2:
             # We use a different formula for the 2D case to get the signed curvature instead of
             # the unsigned curvature. This is useful when plotting curvature combs.
             nominator = first_deriv[:, 1] * second_deriv[:, 0] - first_deriv[:, 0] * second_deriv[:, 1]
         else:
-            nominator = np.sqrt(
-                norm_first_deriv**2 * norm_second_deriv**2 - np.sum(first_deriv * second_deriv, axis=1) ** 2
+            nominator = xp.sqrt(
+                norm_first_deriv**2 * norm_second_deriv**2 - xp.sum(first_deriv * second_deriv, axis=1) ** 2
             )
         k = nominator / norm_first_deriv**3
         if single_value:
@@ -1371,12 +1490,12 @@ class Spline:
 
         Parameters
         ----------
-        t : float or numpy array
+        t : float or array API compatible array
             The parameter value(s) for which the normal
             vector(s) are computed.
         frame : "bishop" | "frenet"
             The type of frame used for 3D curves.
-        initial_vector : numpy array
+        initial_vector : array API compatible array
             Fixes the initial orientation of the normals at
             position t[0].
         shift : float or None
@@ -1386,7 +1505,7 @@ class Spline:
 
         Returns
         -------
-        normals : numpy array
+        normals : array API compatible array
             The normal vectors.
 
         Examples
@@ -1414,8 +1533,8 @@ class Spline:
         >>> plt.arrow(point[0], point[1], normal[0], normal[1])  # doctest: +SKIP
         >>> plt.show()  # doctest: +SKIP
         """
-        self._check_control_points()
-        t, single_value = self._convert_to_array(t)
+        xp, device = self._get_control_points_xp_and_device()
+        t, single_value = self._convert_to_array(t, xp, device)
         if self.ndim not in (2, 3):
             raise NotImplementedError(
                 f"The normal vector is only implemented for curves in 2D and 3D. Your spline's codomain is {self.ndim} dimensional."
@@ -1423,18 +1542,25 @@ class Spline:
         if self.ndim == 2:
             first_deriv = self(t, derivative=1)
 
-            nan_mask = np.isnan(first_deriv)
-            if np.any(nan_mask) and shift is not None:
-                t_mask = np.any(nan_mask, axis=-1)
-                first_deriv[t_mask] = self(t[t_mask] + shift, derivative=1)
-            nan_mask = np.isnan(first_deriv)
-            if np.any(nan_mask):
+            nan_mask = xp.isnan(first_deriv)
+            if xp.any(nan_mask) and shift is not None:
+                t_mask = xp.any(nan_mask, axis=-1)
+                first_deriv = _item_set(
+                    first_deriv,
+                    t_mask,
+                    self(t[t_mask] + shift, derivative=1),
+                    xp,
+                )
+            nan_mask = xp.isnan(first_deriv)
+            if xp.any(nan_mask):
                 raise RuntimeError(
-                    f"The normals cannot be computed for t={t[np.any(nan_mask, axis=-1)]} because the spline is not differentiable at those positions. Consider using the `shift` to avoid this problem."
+                    f"The normals cannot be computed for t={t[xp.any(nan_mask, axis=-1)]} because the spline is not differentiable at those positions. Consider using the `shift` to avoid this problem."
                 )
 
-            normals = (np.array([[0, -1], [1, 0]]) @ first_deriv.T).T
-            normals /= np.linalg.norm(normals, axis=1)[:, np.newaxis]
+            normals = (
+                xp.asarray([[0, -1], [1, 0]], dtype=first_deriv.dtype, device=first_deriv.device) @ first_deriv.T
+            ).T
+            normals /= xp.linalg.vector_norm(normals, axis=1)[:, np.newaxis]
         elif self.ndim == 3:
             frame = self.moving_frame(t, method=frame, initial_vector=initial_vector, shift=shift)
             normals = frame[:, 1:]
@@ -1458,7 +1584,7 @@ class Spline:
 
         Parameters
         ----------
-        t : np.array or float
+        t : array API compatible array or float
             A 1D array of parameter values or a single parameter value at which to evaluate the frame.
         method : str, optional
             The type of moving frame to compute. Options are:
@@ -1467,7 +1593,7 @@ class Spline:
             - "bishop": A twist-free frame that requires an initial orientation.
 
             Default is "frenet".
-        initial_vector : np.array or None, optional
+        initial_vector : array API compatible array or None, optional
             For the Bishop frame, an initial vector that is orthogonal to the tangent
             vector at `t[0]`. This vector determines the initial orientation of the
             basis, which is propagated along the curve without twisting. If None,
@@ -1480,8 +1606,8 @@ class Spline:
 
         Returns
         -------
-        frame : np.array
-            A 3D numpy array with shape `(len(t), 3, 3)`. The dimensions are:
+        frame : array API compatible array
+            A 3D array with shape `(len(t), 3, 3)`. The dimensions are:
 
             - The first axis corresponds to the parameter values in `t`.
             - The second axis contains the three basis vectors at each `t`:
@@ -1537,106 +1663,164 @@ class Spline:
                 [-1.,  0.,  0.],
                 [ 0., -0.,  1.]]])
         """
-        self._check_control_points()
+        xp, device = self._get_control_points_xp_and_device()
 
         if self.ndim != 3:
             raise RuntimeError("A frame can only be computed for splines in 3D.")
 
-        t, single_value = self._convert_to_array(t)
+        t, single_value = self._convert_to_array(t, xp, device)
 
         # Sort t and keep the indices so the original order can be restored
-        sort_indices = np.argsort(t)
+        sort_indices = xp.argsort(t)
         t = t[sort_indices]
 
         first_derivative = self(t, derivative=1)
 
-        nan_mask = np.isnan(first_derivative)
-        if np.any(nan_mask) and shift is not None:
-            t_mask = np.any(nan_mask, axis=-1)
-            first_derivative[t_mask] = self(t[t_mask] + shift, derivative=1)
-        nan_mask = np.isnan(first_derivative)
-        if np.any(nan_mask):
+        nan_mask = xp.isnan(first_derivative)
+        if xp.any(nan_mask) and shift is not None:
+            t_mask = xp.any(nan_mask, axis=-1)
+            first_derivative = _item_set(
+                first_derivative,
+                t_mask,
+                self(t[t_mask] + shift, derivative=1),
+                xp,
+            )
+        nan_mask = xp.isnan(first_derivative)
+        if xp.any(nan_mask):
             raise RuntimeError(
-                f"The frame cannot be computed for t={t[np.any(nan_mask, axis=-1)]} because the spline is not differentiable at those positions. Consider using the `shift` to avoid this problem."
+                f"The frame cannot be computed for t={t[xp.any(nan_mask, axis=-1)]} because the spline is not differentiable at those positions. Consider using the `shift` to avoid this problem."
             )
 
-        frame = np.zeros((len(t), 3, 3))
-        frame[:, 0] = first_derivative / np.linalg.norm(first_derivative, axis=-1)[:, np.newaxis]
+        dtype = (
+            xp.asarray(1.0).dtype
+            if xp.isdtype(self.control_points.dtype, kind="integral") and xp.isdtype(t.dtype, kind="integral")
+            else xp.result_type(self.control_points.dtype, t.dtype)
+        )
+
+        atol = 1e-4 if dtype == xp.float32 else 1e-8
+
+        # Zero value for comparison. pytorch requires a tensor for comparison.
+        zero = xp.asarray(0.0, dtype=dtype, device=device)
+
+        frame = xp.zeros((len(t), 3, 3), dtype=dtype, device=device)
+        frame = _item_set(
+            frame,
+            (slice(len(t)), 0),
+            first_derivative / xp.linalg.vector_norm(first_derivative, axis=-1)[:, xp.newaxis],
+            xp,
+        )
 
         if method == "frenet":
             second_derivative = self(t, derivative=2)
 
-            nan_mask = np.isnan(second_derivative)
-            if np.any(nan_mask) and shift is not None:
-                t_mask = np.any(nan_mask, axis=-1)
-                second_derivative[t_mask] = self(t[t_mask] + shift, derivative=2)
-            nan_mask = np.isnan(second_derivative)
-            if np.any(nan_mask):
+            nan_mask = xp.isnan(second_derivative)
+            if xp.any(nan_mask) and shift is not None:
+                t_mask = xp.any(nan_mask, axis=-1)
+                second_derivative = _item_set(
+                    second_derivative,
+                    t_mask,
+                    self(t[t_mask] + shift, derivative=2),
+                    xp,
+                )
+            nan_mask = xp.isnan(second_derivative)
+            if xp.any(nan_mask):
                 raise RuntimeError(
-                    f"The Frenet frame cannot be computed for t={t[np.any(nan_mask, axis=-1)]} because the spline is not twice differentiable at those positions. Consider using `shift` or the Bishop frame."
+                    f"The Frenet frame cannot be computed for t={t[xp.any(nan_mask, axis=-1)]} because the spline is not twice differentiable at those positions. Consider using `shift` or the Bishop frame."
                 )
 
-            frame[:, 2] = np.cross(first_derivative, second_derivative)
-            norm_binormal = np.linalg.norm(frame[:, 2], axis=-1)[:, np.newaxis]
+            frame = _item_set(
+                frame,
+                (slice(len(t)), 2),
+                xp.cross(first_derivative, second_derivative),
+                xp,
+            )
+            norm_binormal = xp.linalg.vector_norm(frame[:, 2], axis=-1)[:, xp.newaxis]
 
-            if np.isclose(norm_binormal[0], 0) or np.isclose(norm_binormal[-1], 0):
+            if xp.isclose(norm_binormal[0], zero, atol=atol) or xp.isclose(norm_binormal[-1], zero, atol=atol):
                 raise RuntimeError(
                     "The Frenet frame cannot be computed at one or both ends of the spline. This is often due to edge padding of the knots. Try to skip t=0 and t=M-1 or change the padding."
                 )
-            if np.any(np.isclose(norm_binormal, 0)):
+            if xp.any(xp.isclose(norm_binormal, zero, atol=atol)):
                 raise RuntimeError(
                     "The Frenet frame is not defined for splines with inflection points or straight segments, try the Bishop frame instead."
                 )
 
-            frame[:, 2] /= norm_binormal
-            frame[:, 1] = np.cross(frame[:, 2], frame[:, 0])
+            frame = _item_set(
+                frame,
+                (slice(len(t)), 2),
+                frame[:, 2] / norm_binormal,
+                xp,
+            )
+            frame = _item_set(
+                frame,
+                (slice(len(t)), 1),
+                xp.cross(frame[:, 2], frame[:, 0]),
+                xp,
+            )
 
         elif method == "bishop":
             if initial_vector is None:
                 tangent = frame[0, 0]
                 # Try to do the same as for the Frenet frame
-                initial_vector = np.cross(np.cross(tangent, self(t[0], derivative=2)), tangent)
-                if np.isclose(np.linalg.norm(initial_vector), 0) or np.any(np.isnan(initial_vector)):
-                    initial_vector = np.zeros(3)
-                    max_axis = np.argmax(np.abs(tangent))
+                initial_vector = xp.cross(xp.cross(tangent, self(t[:1], derivative=2)[0]), tangent)
+                if xp.isclose(xp.linalg.vector_norm(initial_vector), zero, atol=atol) or xp.any(
+                    xp.isnan(initial_vector)
+                ):
+                    initial_vector = xp.zeros(3, dtype=dtype, device=device)
+                    max_axis = xp.argmax(xp.abs(tangent))
                     other_axis = (max_axis + 1) % 3
-                    initial_vector[max_axis] = tangent[other_axis]
-                    initial_vector[other_axis] = -tangent[max_axis]
-            elif t[0] != t[np.argmin(sort_indices)]:
+                    initial_vector = _item_set(initial_vector, max_axis, tangent[other_axis], xp)
+                    initial_vector = _item_set(initial_vector, other_axis, -tangent[max_axis], xp)
+            elif initial_vector.ndim != 1:
+                raise ValueError("initial_vector should be a 1D array")
+            elif t[0] != t[xp.argmin(sort_indices)]:
                 warnings.warn(
                     "You provided an unsorted array. The initial vector will be applied to the smallest t instead of the t[0].",
                     UserWarning,
                     stacklevel=2,
                 )
-            initial_vector /= np.linalg.norm(initial_vector)
-            if not np.isclose(np.dot(frame[0, 0], initial_vector), 0):
+            initial_vector = xp.astype(initial_vector, dtype)
+            initial_vector = initial_vector / xp.linalg.vector_norm(initial_vector)
+            if not xp.isclose(xp.dot(frame[0, 0], initial_vector), zero, atol=atol):
                 raise ValueError("The initial vector has to be orthogonal to the tangent at t[0].")
-            frame[0, 1] = initial_vector
-            frame[0, 2] = np.cross(frame[0, 0], initial_vector)
+            frame = _item_set(
+                frame,
+                (0, 1),
+                initial_vector,
+                xp,
+            )
+            frame = _item_set(
+                frame,
+                (0, 2),
+                xp.cross(frame[0, 0], initial_vector),
+                xp,
+            )
             for i in range(1, len(t)):
-                n = np.cross(frame[i - 1, 0], frame[i, 0])
-                norm_n = np.linalg.norm(n)
-                if np.isclose(norm_n, 0):
-                    frame[i, 1] = frame[i - 1, 1]
-                    frame[i, 2] = frame[i - 1, 2]
+                n = xp.cross(frame[i - 1, 0], frame[i, 0])
+                norm_n = xp.linalg.vector_norm(n)
+                if xp.isclose(norm_n, zero, atol=atol):
+                    frame = _item_set(frame, (i, 1), frame[i - 1, 1], xp)
+                    frame = _item_set(frame, (i, 2), frame[i - 1, 2], xp)
                 else:
                     n /= norm_n
-                    phi = np.arccos(np.dot(frame[i - 1, 0], frame[i, 0]))
-                    frame[i, 1] = (
-                        frame[i - 1, 1] * np.cos(phi)
-                        + np.cross(n, frame[i - 1, 1]) * np.sin(phi)
-                        + n * np.dot(n, frame[i - 1, 1]) * (1 - np.cos(phi))
+                    phi = xp.arccos(xp.dot(frame[i - 1, 0], frame[i, 0]))
+                    v1 = (
+                        frame[i - 1, 1] * xp.cos(phi)
+                        + xp.cross(n, frame[i - 1, 1]) * xp.sin(phi)
+                        + n * xp.dot(n, frame[i - 1, 1]) * (1 - xp.cos(phi))
                     )
-                    frame[i, 2] = (
-                        frame[i - 1, 2] * np.cos(phi)
-                        + np.cross(n, frame[i - 1, 2]) * np.sin(phi)
-                        + n * np.dot(n, frame[i - 1, 2]) * (1 - np.cos(phi))
+                    v2 = (
+                        frame[i - 1, 2] * xp.cos(phi)
+                        + xp.cross(n, frame[i - 1, 2]) * xp.sin(phi)
+                        + n * xp.dot(n, frame[i - 1, 2]) * (1 - xp.cos(phi))
                     )
+                    frame = _item_set(frame, (i, 1), v1, xp)
+                    frame = _item_set(frame, (i, 2), v2, xp)
         else:
             raise ValueError(f"Unknown method '{method}' for moving frame.")
 
         # Restore to the original order of t
-        frame = frame[0] if single_value else frame[np.argsort(sort_indices)]
+        frame = frame[0] if single_value else frame[xp.argsort(sort_indices)]
         return frame
 
     @staticmethod
@@ -1656,7 +1840,7 @@ class Spline:
         nopython=True,
         cache=True,
     )
-    def _compute_tval_and_indices(t, shift, closed, M, pad, tval, indices):
+    def _compute_tval_and_indices_numba(t, shift, closed, M, pad, tval, indices):
         """
         Helper function for creating a csr sparse matrix.
 
@@ -1686,80 +1870,170 @@ class Spline:
         else:
             indices[:] = (t - t_mod_1)[:, np.newaxis] + shift[np.newaxis, :] + pad
 
-    def basis_matrix(self, t, derivative=0):
+    @staticmethod
+    def _compute_tval_and_indices_xp(t, shift, closed, M, pad, xp, device):
+        """
+        Helper function for computing the t values and indices for
+        non-numpy array backends, mirroring
+        :meth:`splinebox.spline_curves.Spline._compute_tval_and_indices_numba`.
+
+        Parameters
+        ----------
+        t : array
+            The t values at which the spline should be evaluated.
+        shift : array
+            The integer displacements that for the control points that affect
+            a given t value. This depends on the half support of the basis function.
+        closed : boolean
+            Whether the spline is closed or not.
+        M : int
+            The number of knots.
+        pad : int
+            The amount of padding the spline has.
+        xp : module
+            The array namespace of the control points.
+        device : str or device object
+            The device on which the output arrays should be allocated. This is
+            passed explicitly so that the helper can be traced by jax.jit,
+            where ``t`` does not expose a device attribute.
+
+        Returns
+        -------
+        tval : array
+            The t values at which the basis functions have to be evaluated.
+        indices : array
+            The indices of the control points contributing to each t value.
+        """
+        t_mod_1 = t % 1
+        tval = t_mod_1[:, xp.newaxis] - shift[xp.newaxis, :]
+        indices = xp.asarray(t - t_mod_1, dtype=int, device=device)[:, xp.newaxis] + shift[xp.newaxis, :]
+        indices = indices % M if closed else indices + pad
+        return tval, indices
+
+    def basis_matrix(self, t, derivative=0, validate_input=True):
         r"""
         Computes the basis matrix :math:`\mathbf{\Phi}` as defined in :ref:`theory/data_approximation:Data approximation`.
         In some contexts this matrix is referred to as a collocation matrix.
 
         Parameters
         ----------
-        t : np.array
+        t : array API compatible array
             The t values where the spline should be evaluated.
         derivative : int
             The degree of the derivative to compute.
+        validate_input : bool
+            If set to True, checks if `t` contains NaN values and raises
+            a ValueError if it does. NaN input produces invalid results.
+            However, running without validation is provided for JIT compatibilty.
+            Default value is True.
 
         Returns
         -------
         bm : scipy.sparse.csr_array
-            The basis matrix.
-        """
-        t, single_value = self._convert_to_array(t)
+            The basis matrix. If the control points are not numpy arrays, a
+            dense array in the same namespace as the control points is
+            returned instead, since scipy.sparse only supports numpy.
 
-        minimum = np.min(t)
-        maximum = np.max(t)
-        if np.isnan(maximum):
-            raise ValueError("t should not contain any NaN values.")
+        Raises
+        ------
+        ValueError
+            If `t` contains NaN values and `validate_input` is True.
+        """
+        xp, device = self._get_control_points_xp_and_device()
+        t, single_value = self._convert_to_array(t, xp, device)
+
+        dtype = (
+            xp.asarray(1.0).dtype
+            if xp.isdtype(t.dtype, kind="integral") and xp.isdtype(self.control_points.dtype, kind="integral")
+            else xp.result_type(t.dtype, self.control_points.dtype)
+        )
 
         bound = math.ceil(self.half_support)
-        shift = np.arange(-bound + 1, bound + 1)
+        shift = xp.arange(-bound + 1, bound + 1, device=device)
         n_control_points = self.M if self.closed else self.M + 2 * self.pad
 
-        tval = np.empty((len(t), len(shift)), dtype=float)
-        indices = np.empty((len(t), len(shift)), dtype=int)
-        self._compute_tval_and_indices(t, shift, self.closed, self.M, self.pad, tval, indices)
-        data = self.basis_function(tval, derivative=derivative)
+        if array_api_compat.is_numpy_namespace(xp):
+            minimum = xp.min(t)
+            maximum = xp.max(t)
+            if validate_input and bool(xp.isnan(maximum)):
+                raise ValueError("t should not contain any NaN values.")
 
-        if not self.closed and (minimum < 0 or maximum > self.M - 1):
-            mask = (indices >= 0) & (indices <= (self.M - 1 + 2 * self.pad))
+            tval = xp.empty((len(t), len(shift)), dtype=dtype, device=device)
+            indices = xp.empty((len(t), len(shift)), dtype=int, device=device)
+            self._compute_tval_and_indices_numba(t, shift, self.closed, self.M, self.pad, tval, indices)
 
-            # Mask rows that are completely empty
-            row_mask = np.any(mask, axis=1)
-            data = data[row_mask]
-            indices = indices[row_mask]
+            data = self.basis_function(tval, derivative=derivative)
 
-            mask = mask[row_mask]
-            data[~mask] = 0
+            if not self.closed and (minimum < 0 or maximum > self.M - 1):
+                mask = (indices >= 0) & (indices <= (self.M - 1 + 2 * self.pad))
 
-            data = data.flatten()
-            indices = indices.flatten()
+                # Mask rows that are completely empty
+                row_mask = np.any(mask, axis=1)
+                data = data[row_mask]
+                indices = indices[row_mask]
 
-            indptr = np.full(len(t) + 1, len(indices))
-            indptr[: len(indices) // len(shift) + 1] = np.arange(0, len(indices) + 1, len(shift))
+                mask = mask[row_mask]
+                data[~mask] = 0
 
+                data = data.flatten()
+                indices = indices.flatten()
+
+                indptr = np.full(len(t) + 1, len(indices))
+                indptr[: len(indices) // len(shift) + 1] = np.arange(0, len(indices) + 1, len(shift))
+
+            else:
+                data = data.flatten()
+                indices = indices.flatten()
+                indptr = np.arange(0, len(indices) + 1, len(shift))
+
+            # This is necessary because there is not enough padding of the control points.
+            # When t=M-1 shift reaches past the last padded control point.
+            # The seems to be the limiting factor. An alternative solution should be found.
+            bm = scipy.sparse.csr_array((data, indices, indptr), shape=(len(t), n_control_points + 1), copy=False)
+            bm = bm[:, :n_control_points]
         else:
-            data = data.flatten()
-            indices = indices.flatten()
-            indptr = np.arange(0, len(indices) + 1, len(shift))
+            nan_mask = xp.isnan(t)
+            if validate_input and bool(xp.any(nan_mask)):
+                raise ValueError("t should not contain any NaN values.")
 
-        # This is necessary because there is not enough padding of the control points.
-        # When t=M-1 shift reaches past the last padded control point.
-        # The seems to be the limiting factor. An alternative solution should be found.
-        bm = scipy.sparse.csr_array((data, indices, indptr), shape=(len(t), n_control_points + 1), copy=False)
-        bm = bm[:, :n_control_points]
+            # Get the values for the basis matrix
+            tval, indices = self._compute_tval_and_indices_xp(t, shift, self.closed, self.M, self.pad, xp, device)
+            data = self.basis_function(xp.astype(tval, dtype), derivative=derivative)
+
+            # Populate the basis matrix
+            columns = xp.arange(n_control_points, device=device)
+            match = indices[:, :, xp.newaxis] == columns[xp.newaxis, xp.newaxis, :]
+            zero = xp.zeros((), dtype=data.dtype, device=device)
+            bm = xp.sum(xp.where(match, data[:, :, xp.newaxis], zero), axis=1)
+
+            # A NaN in t gives meaningless indices and weights for its row
+            # Overwrite the whole row with NaN.
+            bm = xp.where(nan_mask[:, xp.newaxis], xp.asarray(xp.nan, dtype=bm.dtype, device=device), bm)
+
         return bm
 
-    def __call__(self, t, derivative=0):
+    def __call__(self, t, derivative=0, validate_input=True):
         """
         Evaluate the spline or one of its derivatives at
         parameter value(s) `t`.
 
         Parameters
         ----------
-        t : numpy.array, float
-            A 1D numpy array or a single float value.
+        t : array API compatible array or float
+            A 1D array or a single float value.
         derivative : int
             Can be 0, 1, 2 for the spline, and its
             first and second derivative respectively.
+        validate_input : bool
+            If set to True, checks if `t` contains NaN values and raises
+            a ValueError if it does. NaN input produces invalid results.
+            However, running without validation is provided for JIT compatibilty.
+            Default value is True.
+
+        Raises
+        ------
+        ValueError
+            If `t` contains NaN values and `validate_input` is True.
 
         Examples
         --------
@@ -1780,12 +2054,18 @@ class Spline:
                [ 1.5,  0.5],
                [ 3. ,  1. ]])
         """
-        self._check_control_points()
-        t, single_value = self._convert_to_array(t)
+        xp, device = self._get_control_points_xp_and_device()
+        t, single_value = self._convert_to_array(t, xp, device)
 
-        bm = self.basis_matrix(t, derivative=derivative)
+        bm = self.basis_matrix(t, derivative=derivative, validate_input=validate_input)
 
-        values = bm @ self.control_points
+        if array_api_compat.is_torch_namespace(xp) and bm.dtype != self.control_points.dtype:
+            # Torch doesn't allow matrix multiplication with mixed dtypes
+            # So we do explicit type-promotion
+            dtype = xp.result_type(bm.dtype, self.control_points.dtype)
+            values = xp.astype(bm, dtype) @ xp.astype(self.control_points, dtype)
+        else:
+            values = bm @ self.control_points
 
         if single_value:
             values = values[0]
@@ -1810,7 +2090,9 @@ class Spline:
         Returns the following matrix: :math:`A_{tly}=\frac{\partial |r(t)|^2}{\partial c[l]_y}`.
         """
         bm = self.basis_matrix(t, derivative=derivative)
-        return 2 * bm.todense()[:, :, np.newaxis] * self(t, derivative=derivative)[:, np.newaxis, :]
+        if isinstance(bm, scipy.sparse.csr_array):
+            bm = bm.todense()
+        return 2 * bm[:, :, np.newaxis] * self(t, derivative=derivative)[:, np.newaxis, :]
 
     def derivative_of_curvilinear_reparametrisation_energy_wrt_control_points(self, c=None):
         r"""
@@ -1851,21 +2133,44 @@ class Spline:
 
         For an analytical derivation see :ref:`theory/active_contours:Active contour model`.
         """
+        xp, device = self._get_control_points_xp_and_device()
+        if not array_api_compat.is_numpy_namespace(xp):
+            raise NotImplementedError(
+                "`derivative_of_curvilinear_reparametrisation_energy_wrt_control_points` is only implemented for numpy. For torch and jax use their autodiff instead."
+            )
         scale_invariant = c is None
         if scale_invariant:
             arc_length = self.arc_length()
             c = (arc_length / self.M) ** 2
+
         gradient = 4 * np.einsum(
             "ky,my,nx,lkmn->lx", self.control_points, self.control_points, self.control_points, self._h1
         ) - 4 * c * np.einsum("mx,lm->lx", self.control_points, self._h2)
-        if not scale_invariant:
-            return gradient
-        # The arc length enters through c = (arc length / M)**2 and the
-        # normalisation by (arc length)**-4. The chain rule adds two correction
-        # terms proportional to the gradient of the arc length.
-        integral, linear_term, arc_length_gradient = self._reparametrisation_quadrature(c)
-        gradient -= (4 * arc_length * linear_term / self.M**2 + 4 * integral / arc_length) * arc_length_gradient
-        return gradient / arc_length**4
+
+        if scale_invariant:
+            tvals, weights = self._quadrature_tvals_and_weights(xp, device)
+            t = tvals.flatten()
+            r_prime = self(t, derivative=1).reshape(*tvals.shape, -1)
+            unit_tangents = np.nan_to_num(r_prime / np.linalg.norm(r_prime, axis=-1)[..., np.newaxis])
+            basis_derivatives = self.basis_matrix(t, derivative=1).todense().reshape(*tvals.shape, -1)
+            squared_speeds = np.sum(r_prime**2, axis=-1)
+
+            # The raw integral int (|r'|**2 - c)**2 dt.
+            integral = math.fsum(np.sum((squared_speeds - c) ** 2 * weights, axis=-1))
+            # The integral int (|r'|**2 - c) dt.
+            linear_term = math.fsum(np.sum((squared_speeds - c) * weights, axis=-1))
+            # The gradient of the arc length with respect to the control points.
+            arc_length_gradient = np.einsum(
+                "snl,snx->lx", basis_derivatives, unit_tangents * weights[np.newaxis, :, np.newaxis]
+            )
+
+            # The arc length enters through c = (arc length / M)**2 and the
+            # normalisation by (arc length)**-4. The chain rule adds two correction
+            # terms proportional to the gradient of the arc length.
+            gradient -= (4 * arc_length * linear_term / self.M**2 + 4 * integral / arc_length) * arc_length_gradient
+            gradient /= arc_length**4
+
+        return gradient
 
     def derivative_of_curvature_energy_wrt_control_points(self):
         r"""
@@ -1889,9 +2194,14 @@ class Spline:
 
         For an analytical derivation see :ref:`theory/active_contours:Active contour model`.
         """
+        xp, device = self._get_control_points_xp_and_device()
+        if not array_api_compat.is_numpy_namespace(xp):
+            raise NotImplementedError(
+                "`derivative_of_curvature_energy_wrt_control_points` is only implemented for numpy. For torch and jax use their autodiff instead."
+            )
         return 2 * np.einsum("mx,lm->lx", self.control_points, self._h3)
 
-    def _convert_to_array(self, t):
+    def _convert_to_array(self, t, xp, device):
         """
         Helper function that converts a function input
         to an array. This allows functions to accept int and float
@@ -1901,14 +2211,25 @@ class Spline:
         final result should be converted back into a single value.
         """
         single_value = False
+        dtype = (
+            self.control_points.dtype
+            if self.control_points is not None and xp.isdtype(self.control_points.dtype, kind="real floating")
+            else xp.asarray(1.0).dtype
+        )
         if not isinstance(t, collections.abc.Iterable):
-            t = np.array([t])
+            t = xp.asarray([t], device=device, dtype=dtype)
             single_value = True
-        elif isinstance(t, np.ndarray) and t.shape == ():
+        elif not array_api_compat.is_array_api_obj(t):
+            t = xp.asarray(t, device=device, dtype=dtype)
+        elif array_api_compat.array_namespace(t) is not xp:
+            raise TypeError(
+                f"The control points are a {xp.__name__.split('.')[-1]} array but "
+                "the parameter values you provided are a "
+                f"{array_api_compat.array_namespace(t).__name__.split('.')[-1]} array."
+            )
+        elif t.shape == ():
             # Array with only one element, e.g. np.array(0.)
-            t = np.array([t.item()])
-        elif not isinstance(t, np.ndarray):
-            t = np.array(t)
+            t = xp.asarray([t.item()], device=device, dtype=t.dtype)
         if t.ndim > 1:
             raise ValueError("The parameter array has to be 1D.")
         return t, single_value
@@ -1919,8 +2240,10 @@ class Spline:
         and :meth:`splinebox.spline_curves.Spline.rotate`.
         Computes the centroid of the coefficients.
         """
-        self._check_control_points()
-        return np.mean(self.control_points, axis=0)
+        xp, device = self._get_control_points_xp_and_device()
+        return xp.mean(
+            self.control_points, axis=0, dtype=xp.result_type(self.control_points.dtype, xp.asarray(1.0).dtype)
+        )
 
     def translate(self, vector):
         """
@@ -1928,7 +2251,7 @@ class Spline:
 
         Parameters
         ----------
-        vector : numpy.ndarray
+        vector : array API compatible array
             Displacement vector added to the coefficients.
 
         Examples
@@ -1957,7 +2280,7 @@ class Spline:
         >>> plt.legend()  # doctest: +SKIP
         >>> plt.show()  # doctest: +SKIP
         """
-        self._check_control_points()
+        self._get_control_points_xp_and_device()
         self.control_points = self.control_points + vector
 
     def scale(self, scaling_factor):
@@ -1995,10 +2318,10 @@ class Spline:
         >>> plt.legend()  # doctest: +SKIP
         >>> plt.show()  # doctest: +SKIP
         """
-        self._check_control_points()
+        self._get_control_points_xp_and_device()
         centroid = self._control_points_centroid()
         self.translate(-centroid)
-        self.control_points *= scaling_factor
+        self.control_points = self.control_points * scaling_factor
         self.translate(centroid)
 
     def rotate(self, rotation_matrix, centred=True):
@@ -2007,7 +2330,7 @@ class Spline:
 
         Parameters
         ----------
-        rotation_matrix : numpy.ndarray
+        rotation_matrix : array API compatible array
             The rotation matrix applied to the spline.
 
         Examples
@@ -2038,7 +2361,7 @@ class Spline:
         >>> plt.legend()  # doctest: +SKIP
         >>> plt.show()  # doctest: +SKIP
         """
-        self._check_control_points()
+        xp, device = self._get_control_points_xp_and_device()
         if self.ndim == 1:
             raise RuntimeError("1D splines can not be rotated.")
 
@@ -2046,8 +2369,11 @@ class Spline:
             centroid = self._control_points_centroid()
             self.translate(-centroid)
 
-        for k in range(len(self.control_points)):
-            self.control_points[k] = np.matmul(rotation_matrix, self.control_points[k])
+        if array_api_compat.is_torch_namespace(xp) and rotation_matrix.dtype != self.control_points.dtype:
+            dtype = xp.result_type(rotation_matrix.dtype, self.control_points.dtype)
+            rotation_matrix = xp.asarray(rotation_matrix, dtype=dtype, device=device)
+            self.control_points = xp.asarray(self.control_points, dtype=dtype, device=device)
+        self.control_points = xp.einsum("ij,kj->ki", rotation_matrix, self.control_points)
 
         if centred:
             self.translate(centroid)
@@ -2104,7 +2430,11 @@ class Spline:
         >>> plt.gca().set_aspect("equal")  # doctest: +SKIP
         >>> plt.show()  # doctest: +SKIP
         """
-        self._check_control_points()
+        xp, device = self._get_control_points_xp_and_device()
+
+        if not array_api_compat.is_numpy_namespace(xp):
+            raise NotImplementedError("The distance method is only implemented for numpy based splines.")
+
         if self.ndim == 1:
             raise RuntimeError("Cannot compute distance for 1D splines.")
 
@@ -2114,27 +2444,27 @@ class Spline:
             single_point = True
 
         max_t = self.M if self.closed else self.M - 1
-        t = np.linspace(0, max_t, self.M * 10)
+        t = xp.linspace(0, max_t, self.M * 10)
         points_on_spline = self(t)
-        distances = np.linalg.norm(points_on_spline[:, np.newaxis] - points[np.newaxis], axis=-1)
-        t_initial = t[np.argmin(distances, axis=0)]
+        distances = xp.linalg.vector_norm(points_on_spline[:, np.newaxis] - points[np.newaxis], axis=-1)
+        t_initial = t[xp.argmin(distances, axis=0)]
 
         def _distance(t, point):
-            return np.linalg.norm(self(t) - point)
+            return xp.linalg.vector_norm(self(t) - point)
 
         def _jac_distance(t, point):
             spline_point = self(t)
             tangent = self(t, derivative=1)
-            tangent = np.nan_to_num(tangent)
-            norm = np.linalg.norm(spline_point - point)
-            dot_product = np.sum((spline_point - point) * tangent)
+            tangent = xp.nan_to_num(tangent)
+            norm = xp.linalg.vector_norm(spline_point - point)
+            dot_product = xp.sum((spline_point - point) * tangent)
             return 2 / norm * dot_product
 
-        min_distances = np.zeros(points.shape[0])
-        min_t = np.zeros(points.shape[0])
+        min_distances = xp.zeros(points.shape[0], device=device)
+        min_t = xp.zeros(points.shape[0], device=device)
         for i, point in enumerate(points):
             result = scipy.optimize.minimize(_distance, t_initial[i], (point,), jac=_jac_distance, bounds=((0, max_t),))
-            min_distances[i] = np.linalg.norm(self(result.x) - point)
+            min_distances[i] = xp.linalg.vector_norm(self(result.x) - point)
             min_t[i] = result.x[0]
 
         if single_point:
@@ -2302,7 +2632,9 @@ class Spline:
         >>> connectivity.shape
         (6480, 4)
         """
-        self._check_control_points()
+        xp, device = self._get_control_points_xp_and_device()
+        if not array_api_compat.is_numpy_namespace(xp):
+            raise NotImplementedError("Meshes are only implemented for numpy.")
         if self.ndim != 3:
             raise NotImplementedError("Meshes are only implemented for splines in 3D.")
         cap_ends = self._normalize_cap_ends(cap_ends) if mesh_type == "surface" and not self.closed else None
@@ -2413,7 +2745,7 @@ class Spline:
     def _normalize_cap_ends(cap_ends):
         if cap_ends is None:
             return None
-        if isinstance(cap_ends, (bool, np.bool_)):
+        if isinstance(cap_ends, bool | np.bool_):
             if not cap_ends:
                 warnings.warn(
                     "`cap_ends=False` is deprecated, use `cap_ends=None` instead.",
@@ -2561,7 +2893,6 @@ class HermiteSpline(Spline):
     """
 
     _coef_tangent_mismatch_msg = "It looks like control_points and tangents have different shapes."
-    _no_tangents_msg = "This spline object doesn't have any tangents yet."
 
     def __init__(
         self, M, basis_function, closed=False, control_points=None, tangents=None, padding_function=padding_function
@@ -2569,21 +2900,69 @@ class HermiteSpline(Spline):
         super().__init__(M, basis_function, closed, control_points=control_points, padding_function=padding_function)
         self.tangents = tangents
 
-    def _check_control_points_and_tangents(self):
+    def _get_tangents_xp_and_device(self):
+        if self.tangents is None:
+            raise RuntimeError("This spline object doesn't have any tangents yet.")
+        xp = array_api_compat.array_namespace(self.tangents)
+        device = array_api_compat.device(self.tangents)
+        return xp, device
+
+    def _get_control_points_and_tangents_xp_and_device(self):
         """
         Most methods require control points and tangents to be set before they
         can be used. This helper function checks if control points and tangents have been
-        set.
+        set and returns their array namespace and the device.
         """
-        self._check_control_points()
-        if self.tangents is None:
-            raise RuntimeError(self._no_tangents_msg)
+        control_points_xp, control_points_device = self._get_control_points_xp_and_device()
+        tangents_xp, tangents_device = self._get_tangents_xp_and_device()
+        if control_points_xp is not tangents_xp:
+            raise TypeError(
+                f"The control points are a {control_points_xp.__name__.split('.')[-1]} array but the tangents are a {tangents_xp.__name__.split('.')[-1]} array."
+            )
+        if tangents_device != control_points_device:
+            raise TypeError(
+                f"Control points are on device {control_points_device} and tangents are on device {tangents_device}. "
+                "They have to be on the same device."
+            )
+        return control_points_xp, control_points_device
+
+    def _tangents_repr(self):
+        if self.tangents is not None:
+            xp, device = self._get_tangents_xp_and_device()
+            tangents_repr = repr(self.tangents)
+            tangents_repr = (
+                re.split(r",\s*dtype\b", tangents_repr)[0] if "dtype" in tangents_repr else tangents_repr[:-1]
+            )
+            tangents_repr = re.split(r",\s*device\b", tangents_repr)[0] if "device" in tangents_repr else tangents_repr
+            dtype_repr = f"{xp.__name__}.{repr(self.tangents.dtype)}"
+            if array_api_compat.is_numpy_namespace(xp):
+                tangents_repr = f"np.{tangents_repr}, dtype={dtype_repr})"
+            elif array_api_compat.is_jax_namespace(xp):
+                device_repr = f"jax.devices('{device.platform}')[{device.id}]"
+                tangents_repr = tangents_repr.replace("Array", "array")
+                tangents_repr = f"{xp.__name__}.{tangents_repr}, dtype={dtype_repr}, device={device_repr})"
+            else:
+                device_repr = f"{xp.__name__}.{repr(device)}"
+                tangents_repr = f"{xp.__name__}.{tangents_repr}, dtype={dtype_repr}, device={device_repr})"
+            return tangents_repr
+        else:
+            return "None"
 
     def __repr__(self):
-        return f"splinebox.spline_curves.HermiteSpline(M={repr(self.M)}, basis_function={repr(self.basis_function)}, closed={repr(self.closed)}, control_points=np.{repr(self.control_points)}, tangents=np.{repr(self.tangents)})"
+        control_points_repr = self._control_points_repr()
+        tangents_repr = self._tangents_repr()
+        return f"splinebox.spline_curves.HermiteSpline(M={repr(self.M)}, basis_function={repr(self.basis_function)}, closed={repr(self.closed)}, control_points={control_points_repr}, tangents={tangents_repr})"
 
     def __eq__(self, other):
-        return super().__eq__(other) and np.all(self.tangents == other.tangents)
+        if self.tangents is not None and other.tangents is not None:
+            # Both splines have tangents
+            xp = array_api_compat.array_namespace(self.tangents)
+            if not xp.all(self.tangents == other.tangents):
+                return False
+        elif (self.tangents is None) != (other.tangents is None):
+            # Only one spline has tangents
+            return False
+        return super().__eq__(other)
 
     @property
     def tangents(self):
@@ -2624,16 +3003,29 @@ class HermiteSpline(Spline):
         self._basis_function = value
 
     def fit(self, points, boundary_condition="free"):
-        if len(points) < 2 * (self.M + 2 * self.pad):
+        if not array_api_compat.is_array_api_obj(points):
+            raise TypeError("points has to be an array api compatible object, e.g. numpy array, torch tensor, ...")
+        xp = array_api_compat.array_namespace(points)
+        device = array_api_compat.device(points)
+
+        n_points = len(points)
+        if n_points < 2 * (self.M + 2 * self.pad):
             raise RuntimeError(
                 f"You provided too few points. For a unique solution you need to provide at least 2*({self.M}+{2 * self.pad}) points to match the number of control points and tangents (including padding). You provided {len(points)} points. Consider providing more points or reducing the number of knots M."
             )
-        if len(points) < self.M:
-            raise RuntimeError(
-                "You provided fewer data points than your spline has knots. For the fit to have a unique solution you need to provide at least as many data points as your spline has knots. Consider adding more data or reducing the number of knots M."
+        if points.ndim != 2:
+            raise ValueError(
+                "The points should be provided as a 2D array, with the first dimension encoding the different data points and the second dimension encoding the dimensionality of the data points."
             )
 
-        n_points = len(points)
+        # We do the fit in numpy to be able to exploit scipy's sparse arrays
+        if array_api_compat.is_jax_namespace(xp):
+            import jax
+
+            cpu_device = jax.devices("cpu")[0]
+        else:
+            cpu_device = "cpu"
+        points = np.array(array_api_compat.to_device(points, cpu_device))
         n_control_points = self.M if self.closed else self.M + 2 * self.pad
 
         t = np.linspace(0, self.M, n_points + 1)[:-1] if self.closed else np.linspace(0, self.M - 1, n_points)
@@ -2642,7 +3034,7 @@ class HermiteSpline(Spline):
         shift = np.arange(-bound + 1, bound + 1)
         tval = np.empty((len(t), len(shift)), dtype=float)
         indices = np.empty((len(t), len(shift)), dtype=int)
-        self._compute_tval_and_indices(t, shift, self.closed, self.M, self.pad, tval, indices)
+        self._compute_tval_and_indices_numba(t, shift, self.closed, self.M, self.pad, tval, indices)
 
         row = np.repeat(np.arange(indices.shape[0]), indices.shape[1] * 2)
         col = np.empty(2 * indices.shape[0] * indices.shape[1])
@@ -2666,10 +3058,8 @@ class HermiteSpline(Spline):
                 self.control_points = solution[:half]
                 self.tangents = solution[half:]
             else:
-                if self.control_points is None:
-                    self.control_points = np.empty((n_control_points, points.shape[1]))
-                if self.tangents is None:
-                    self.tangents = np.empty((n_control_points, points.shape[1]))
+                self.control_points = np.empty((n_control_points, points.shape[1]))
+                self.tangents = np.empty((n_control_points, points.shape[1]))
                 for i in range(self.ndim):
                     solution = scipy.sparse.linalg.lsqr(basis_function_values, points[:, i])[0]
                     self.control_points[:, i] = solution[:half]
@@ -2693,12 +3083,10 @@ class HermiteSpline(Spline):
                 (data, (row, col)), shape=(n_points, 2 * n_control_points - 2)
             )
 
-            if self.control_points is None:
-                if points.ndim == 1:
-                    points = points[:, np.newaxis]
-                self.control_points = np.empty((n_control_points, points.shape[1]))
-            if self.tangents is None:
-                self.tangents = np.empty((n_control_points, points.shape[1]))
+            if points.ndim == 1:
+                points = points[:, np.newaxis]
+            self.control_points = np.empty((n_control_points, points.shape[1]))
+            self.tangents = np.empty((n_control_points, points.shape[1]))
             for i in range(self.ndim):
                 solution = scipy.sparse.linalg.lsqr(basis_function_values, points[:, i])[0]
                 self.control_points[:, i] = solution[:n_control_points]
@@ -2715,64 +3103,162 @@ class HermiteSpline(Spline):
         else:
             raise ValueError(f"Unknown boundary_conditions {boundary_condition}")
 
-    def basis_matrix(self, t, derivative=0):
-        t, single_value = self._convert_to_array(t)
+        # Convert to the correct array type
+        if not array_api_compat.is_numpy_namespace(xp):
+            self.control_points = xp.asarray(self.control_points, device=device)
+            self.tangents = xp.asarray(self.tangents, device=device)
 
-        minimum = np.min(t)
-        maximum = np.max(t)
-        if np.isnan(maximum):
-            raise ValueError("t should not contain any NaN values.")
+    def basis_matrix(self, t, derivative=0, validate_input=True):
+        r"""
+        Computes the basis matrices for the control points and tangents.
+
+        Parameters
+        ----------
+        t : array API compatible array
+            The t values where the spline should be evaluated.
+        derivative : int
+            The degree of the derivative to compute.
+        validate_input : bool
+            If set to True, checks if `t` contains NaN values and raises
+            a ValueError if it does. NaN input produces invalid results.
+            However, running without validation is provided for JIT compatibilty.
+            Default value is True.
+
+        Returns
+        -------
+        bm0 : scipy.sparse.csr_array
+            The basis matrix for the control points. If the control points
+            are not numpy arrays, a dense array in the same namespace as the
+            control points is returned instead, since scipy.sparse only
+            supports numpy.
+        bm1 : scipy.sparse.csr_array
+            The basis matrix for the tangents. If the tangents are not numpy
+            arrays, a dense array in the same namespace as the tangents is
+            returned instead, since scipy.sparse only supports numpy.
+
+        Raises
+        ------
+        ValueError
+            If `t` contains NaN values and `validate_input` is True.
+        """
+        xp, device = self._get_control_points_and_tangents_xp_and_device()
+        t, single_value = self._convert_to_array(t, xp, device)
+
+        dtype = (
+            xp.asarray(1.0).dtype
+            if xp.isdtype(t.dtype, kind="integral") and xp.isdtype(self.control_points.dtype, kind="integral")
+            else xp.result_type(t.dtype, self.control_points.dtype)
+        )
 
         bound = math.ceil(self.half_support)
-        shift = np.arange(-bound + 1, bound + 1)
+        shift = xp.arange(-bound + 1, bound + 1, device=device)
         n_control_points = self.M if self.closed else self.M + 2 * self.pad
 
-        tval = np.empty((len(t), len(shift)), dtype=float)
-        indices = np.empty((len(t), len(shift)), dtype=int)
-        self._compute_tval_and_indices(t, shift, self.closed, self.M, self.pad, tval, indices)
-        data = self.basis_function(tval, derivative=derivative)
-        data0 = data[..., 0]
-        data1 = data[..., 1]
+        if array_api_compat.is_numpy_namespace(xp):
+            minimum = xp.min(t)
+            maximum = xp.max(t)
+            if validate_input and bool(xp.isnan(maximum)):
+                raise ValueError("t should not contain any NaN values.")
 
-        if not self.closed and (minimum < 0 or maximum > self.M - 1):
-            mask = (indices >= 0) & (indices <= (self.M - 1 + 2 * self.pad))
+            tval = xp.empty((len(t), len(shift)), dtype=dtype, device=device)
+            indices = xp.empty((len(t), len(shift)), dtype=int, device=device)
+            self._compute_tval_and_indices_numba(t, shift, self.closed, self.M, self.pad, tval, indices)
+            data = self.basis_function(tval, derivative=derivative)
+            data0 = data[..., 0]
+            data1 = data[..., 1]
 
-            # Mask rows that are completely empty
-            row_mask = np.any(mask, axis=1)
-            data0 = data0[row_mask]
-            data1 = data1[row_mask]
-            indices = indices[row_mask]
+            if not self.closed and (minimum < 0 or maximum > self.M - 1):
+                mask = (indices >= 0) & (indices <= (self.M - 1 + 2 * self.pad))
 
-            mask = mask[row_mask]
-            data0[~mask] = 0
-            data1[~mask] = 0
+                # Mask rows that are completely empty
+                row_mask = np.any(mask, axis=1)
+                data0 = data0[row_mask]
+                data1 = data1[row_mask]
+                indices = indices[row_mask]
 
-            data0 = data0.flatten()
-            data1 = data1.flatten()
-            indices = indices.flatten()
+                mask = mask[row_mask]
+                data0[~mask] = 0
+                data1[~mask] = 0
 
-            indptr = np.full(len(t) + 1, len(indices))
-            indptr[: len(indices) // len(shift) + 1] = np.arange(0, len(indices) + 1, len(shift))
+                data0 = data0.flatten()
+                data1 = data1.flatten()
+                indices = indices.flatten()
 
+                indptr = np.full(len(t) + 1, len(indices))
+                indptr[: len(indices) // len(shift) + 1] = np.arange(0, len(indices) + 1, len(shift))
+
+            else:
+                data0 = data0.flatten()
+                data1 = data1.flatten()
+                indices = indices.flatten()
+                indptr = np.arange(0, len(indices) + 1, len(shift))
+            bm0 = scipy.sparse.csr_array((data0, indices, indptr), shape=(len(t), n_control_points + 1), copy=False)
+            bm0 = bm0[:, :n_control_points]
+            bm1 = scipy.sparse.csr_array((data1, indices, indptr), shape=(len(t), n_control_points + 1), copy=False)
+            bm1 = bm1[:, :n_control_points]
         else:
-            data0 = data0.flatten()
-            data1 = data1.flatten()
-            indices = indices.flatten()
-            indptr = np.arange(0, len(indices) + 1, len(shift))
+            nan_mask = xp.isnan(t)
+            if validate_input and bool(xp.any(nan_mask)):
+                raise ValueError("t should not contain any NaN values.")
 
-        bm0 = scipy.sparse.csr_array((data0, indices, indptr), shape=(len(t), n_control_points + 1), copy=False)
-        bm0 = bm0[:, :n_control_points]
-        bm1 = scipy.sparse.csr_array((data1, indices, indptr), shape=(len(t), n_control_points + 1), copy=False)
-        bm1 = bm1[:, :n_control_points]
+            tval, indices = self._compute_tval_and_indices_xp(t, shift, self.closed, self.M, self.pad, xp, device)
+            data = self.basis_function(xp.astype(tval, dtype), derivative=derivative)
+            data0 = data[..., 0]
+            data1 = data[..., 1]
+
+            # Populate the basis matrices using static-shape operations so that
+            # the method can be traced by jax.jit or torch.compile.
+            columns = xp.arange(n_control_points, device=device)
+            match = indices[:, :, xp.newaxis] == columns[xp.newaxis, xp.newaxis, :]
+            zero = xp.zeros((), dtype=data.dtype, device=device)
+            bm0 = xp.sum(xp.where(match, data0[:, :, xp.newaxis], zero), axis=1)
+            bm1 = xp.sum(xp.where(match, data1[:, :, xp.newaxis], zero), axis=1)
+
+            # A NaN in t gives meaningless indices and weights for its row
+            # Overwrite the whole row with NaN.
+            bm0 = xp.where(nan_mask[:, xp.newaxis], xp.asarray(xp.nan, dtype=bm0.dtype, device=device), bm0)
+            bm1 = xp.where(nan_mask[:, xp.newaxis], xp.asarray(xp.nan, dtype=bm1.dtype, device=device), bm1)
         return bm0, bm1
 
-    def __call__(self, t, derivative=0):
-        self._check_control_points_and_tangents()
-        t, single_value = self._convert_to_array(t)
+    def __call__(self, t, derivative=0, validate_input=True):
+        """
+        Evaluate the spline or one of its derivatives at
+        parameter value(s) `t`.
 
-        bm0, bm1 = self.basis_matrix(t, derivative=derivative)
+        Parameters
+        ----------
+        t : array API compatible array or float
+            A 1D array or a single float value.
+        derivative : int
+            Can be 0, 1, 2 for the spline, and its
+            first and second derivative respectively.
+        validate_input : bool
+            If set to True, checks if `t` contains NaN values and raises
+            a ValueError if it does. NaN input produces invalid results.
+            However, running without validation is provided for JIT compatibilty.
+            Default value is True.
 
-        values = bm0 @ self.control_points + bm1 @ self.tangents
+        Raises
+        ------
+        ValueError
+            If `t` contains NaN values and `validate_input` is True.
+        """
+        xp, device = self._get_control_points_and_tangents_xp_and_device()
+        t, single_value = self._convert_to_array(t, xp, device)
+
+        bm0, bm1 = self.basis_matrix(t, derivative=derivative, validate_input=validate_input)
+
+        if array_api_compat.is_torch_namespace(xp) and (
+            bm0.dtype != self.control_points.dtype or bm1.dtype != self.tangents.dtype
+        ):
+            # Torch doesn't allow matrix multiplication with mixed dtypes
+            # So we do explicit type-promotion
+            dtype = xp.result_type(bm0.dtype, self.control_points.dtype, self.tangents.dtype)
+            values = xp.astype(bm0, dtype) @ xp.astype(self.control_points, dtype) + xp.astype(bm1, dtype) @ xp.astype(
+                self.tangents, dtype
+            )
+        else:
+            values = bm0 @ self.control_points + bm1 @ self.tangents
 
         if single_value:
             values = values[0]
@@ -2807,7 +3293,9 @@ class HermiteSpline(Spline):
         For an analytical derivation see :ref:`theory/active_contours:Active contour model`.
         """
         bm = self.derivative_wrt_control_points(t, derivative=derivative)
-        return 2 * bm.todense()[:, :, np.newaxis] * self(t, derivative=derivative)[:, np.newaxis, :]
+        if isinstance(bm, scipy.sparse.csr_array):
+            bm = bm.todense()
+        return 2 * bm[:, :, np.newaxis] * self(t, derivative=derivative)[:, np.newaxis, :]
 
     def derivative_of_norm_squared_wrt_tangents(self, t, derivative=0):
         """
@@ -2815,7 +3303,9 @@ class HermiteSpline(Spline):
         tangents.
         """
         bm = self.derivative_wrt_tangents(t, derivative=derivative)
-        return 2 * bm.todense()[:, :, np.newaxis] * self(t, derivative=derivative)[:, np.newaxis, :]
+        if isinstance(bm, scipy.sparse.csr_array):
+            bm = bm.todense()
+        return 2 * bm[:, :, np.newaxis] * self(t, derivative=derivative)[:, np.newaxis, :]
 
     def derivative_of_curvilinear_reparametrisation_energy_wrt_control_points(self, c=None):
         raise NotImplementedError(
@@ -2828,17 +3318,21 @@ class HermiteSpline(Spline):
         )
 
     def scale(self, scaling_factor):
-        self._check_control_points_and_tangents()
-        Spline.scale(self, scaling_factor)
-        self.tangents *= scaling_factor
+        xp, device = self._get_control_points_and_tangents_xp_and_device()
+        super().scale(scaling_factor)
+        self.tangents = self.tangents * scaling_factor
 
     def rotate(self, rotation_matrix, centred=True):
-        self._check_control_points_and_tangents()
+        xp, device = self._get_control_points_and_tangents_xp_and_device()
 
-        Spline.rotate(self, rotation_matrix, centred=centred)
+        super().rotate(rotation_matrix, centred=centred)
 
-        for k in range(len(self.tangents)):
-            self.tangents[k] = np.matmul(rotation_matrix, self.tangents[k])
+        if array_api_compat.is_torch_namespace(xp) and rotation_matrix.dtype != self.tangents.dtype:
+            dtype = xp.result_type(rotation_matrix.dtype, self.tangents.dtype)
+            rotation_matrix = xp.asarray(rotation_matrix, dtype=dtype, device=device)
+            self.tangents = xp.asarray(self.tangents, dtype=dtype, device=device)
+
+        self.tangents = xp.einsum("ij,kj->ki", rotation_matrix, self.tangents)
 
     def _to_dict(self, version):
         dictionary_representation = super()._to_dict(version)
@@ -2846,7 +3340,7 @@ class HermiteSpline(Spline):
         return dictionary_representation
 
 
-def _prepared_dict_for_constructor(data):
+def _prepared_dict_for_constructor(data, xp, dtype, device):
     """
     Helper function that processes the dictionaries loaded from
     json files. It ensures all of the values are valid and prepares
@@ -2856,6 +3350,12 @@ def _prepared_dict_for_constructor(data):
     ----------
     data : dict
         The dictionary from the json file.
+    xp : array_api_compat namespace
+        The array library for the control points and tangents.
+    dtype : xp.dtype
+        The data type for the control points and tangents.
+    device : xp.device
+        The device on which the array is created.
     """
     if not isinstance(data["version"], int):
         raise ValueError("version has to be an integer.")
@@ -2873,9 +3373,9 @@ def _prepared_dict_for_constructor(data):
     data["closed"] = data["closed"] in true_strings
 
     if "control_points" in data:
-        data["control_points"] = np.array(data["control_points"])
+        data["control_points"] = xp.asarray(data["control_points"], dtype=dtype, device=device)
     if "tangents" in data:
-        data["tangents"] = np.array(data["tangents"])
+        data["tangents"] = xp.asarray(data["tangents"], dtype=dtype, device=device)
 
     # The version of the json file is only required for parsing
     del data["version"]
@@ -2927,7 +3427,7 @@ def splines_to_json(path, splines, version=1):
         json.dump(dicts, f, indent=2)
 
 
-def splines_from_json(path):
+def splines_from_json(path, xp=array_api_compat.numpy, dtype=None, device=None):
     """
     Loads multiple splines from a json file generated using
     :func:`splinebox.spline_curves.splines_to_json`.
@@ -2936,6 +3436,12 @@ def splines_from_json(path):
     ----------
     path : str or pathlib.Path
         Path to the json file.
+    xp : array_api_compat namespace
+        The array library for the control points and tangents.
+    dtype : xp.dtype
+        The data type for the control points and tangents.
+    device : xp.device
+        The device on which the array is created.
 
     Returns
     -------
@@ -2973,7 +3479,7 @@ def splines_from_json(path):
         data = [data]
 
     for spline_data in data:
-        spline_data = _prepared_dict_for_constructor(spline_data)
+        spline_data = _prepared_dict_for_constructor(spline_data, xp, dtype, device)
 
         if spline_data["basis_function"].multigenerator:
             # This is a basis function for a Hermite spline

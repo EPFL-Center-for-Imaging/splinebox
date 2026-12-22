@@ -5,6 +5,8 @@ Closed interpolating splines
 This example demonstrates how the choice of basis function influences the shape of a spline. We use a fixed set of knots and construct splines using different basis functions to observe their effects.
 """
 
+# sphinx_gallery_tags = ["numpy", "basis-functions", "2D"]
+
 import matplotlib.pyplot as plt
 import numpy as np
 import splinebox.basis_functions
