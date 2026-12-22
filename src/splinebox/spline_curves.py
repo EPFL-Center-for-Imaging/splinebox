@@ -1641,7 +1641,12 @@ class Spline:
         nan_mask = xp.isnan(first_derivative)
         if xp.any(nan_mask) and shift is not None:
             t_mask = xp.any(nan_mask, axis=-1)
-            first_derivative[t_mask] = self(t[t_mask] + shift, derivative=1)
+            first_derivative = _item_set(
+                first_derivative,
+                t_mask,
+                self(t[t_mask] + shift, derivative=1),
+                xp,
+            )
         nan_mask = xp.isnan(first_derivative)
         if xp.any(nan_mask):
             raise RuntimeError(
@@ -1673,7 +1678,12 @@ class Spline:
             nan_mask = xp.isnan(second_derivative)
             if xp.any(nan_mask) and shift is not None:
                 t_mask = xp.any(nan_mask, axis=-1)
-                second_derivative[t_mask] = self(t[t_mask] + shift, derivative=2)
+                second_derivative = _item_set(
+                    second_derivative,
+                    t_mask,
+                    self(t[t_mask] + shift, derivative=2),
+                    xp,
+                )
             nan_mask = xp.isnan(second_derivative)
             if xp.any(nan_mask):
                 raise RuntimeError(
@@ -1714,15 +1724,15 @@ class Spline:
             if initial_vector is None:
                 tangent = frame[0, 0]
                 # Try to do the same as for the Frenet frame
-                initial_vector = xp.cross(xp.cross(tangent, self(t[0].item(), derivative=2)), tangent)
+                initial_vector = xp.cross(xp.cross(tangent, self(t[:1], derivative=2)[0]), tangent)
                 if xp.isclose(xp.linalg.vector_norm(initial_vector), zero, atol=atol) or xp.any(
                     xp.isnan(initial_vector)
                 ):
-                    initial_vector = xp.zeros(3, device=device)
+                    initial_vector = xp.zeros(3, dtype=dtype, device=device)
                     max_axis = xp.argmax(xp.abs(tangent))
                     other_axis = (max_axis + 1) % 3
-                    initial_vector[max_axis] = tangent[other_axis]
-                    initial_vector[other_axis] = -tangent[max_axis]
+                    initial_vector = _item_set(initial_vector, max_axis, tangent[other_axis], xp)
+                    initial_vector = _item_set(initial_vector, other_axis, -tangent[max_axis], xp)
             elif initial_vector.ndim != 1:
                 raise ValueError("initial_vector should be a 1D array")
             elif t[0] != t[xp.argmin(sort_indices)]:
