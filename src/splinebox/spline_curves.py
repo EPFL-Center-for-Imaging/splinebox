@@ -3243,7 +3243,9 @@ class HermiteSpline(Spline):
         tangents.
         """
         bm = self.derivative_wrt_tangents(t, derivative=derivative)
-        return 2 * bm.todense()[:, :, np.newaxis] * self(t, derivative=derivative)[:, np.newaxis, :]
+        if isinstance(bm, scipy.sparse.csr_array):
+            bm = bm.todense()
+        return 2 * bm[:, :, np.newaxis] * self(t, derivative=derivative)[:, np.newaxis, :]
 
     def derivative_of_curvilinear_reparametrisation_energy_wrt_control_points(self, c=None):
         raise NotImplementedError(
