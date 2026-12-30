@@ -8,6 +8,7 @@ Image credit: Yiwei Zheng, `LBNI <https://www.epfl.ch/labs/lbni/>`_, `EPFL <http
 """
 
 # sphinx_gallery_thumbnail_number = 5
+# sphinx_gallery_tags = ["numpy", "2D"]
 
 import matplotlib.pyplot as plt
 import numpy as np

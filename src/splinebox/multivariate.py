@@ -3,6 +3,11 @@ Multivariate splines.
 
 .. warning::
     The multivariate spline API is preliminary and may change in future releases.
+
+.. note::
+    :class:`splinebox.multivariate.MultivariateSpline` currently only supports NumPy arrays.
+    Array API compatible backends such as PyTorch and JAX are supported by the univariate
+    :class:`splinebox.spline_curves.Spline` class.
 """
 
 import collections.abc
@@ -68,6 +73,9 @@ class MultivariateSpline:
     A multivariate spline is defined as a tensor product of univariate splines,
     one for each variable. It can be evaluated, fitted to data, and used to
     generate meshes for bivariate splines.
+
+    .. note::
+        Multivariate splines currently only support NumPy arrays.
 
     Parameters
     ----------
@@ -143,7 +151,7 @@ class MultivariateSpline:
         control_points=None,
         padding_functions=splinebox.spline_curves.padding_function,
     ):
-        if not isinstance(M, collections.abc.Iterable) or any(not isinstance(m, (int, np.integer)) for m in M):
+        if not isinstance(M, collections.abc.Iterable) or any(not isinstance(m, int | np.integer) for m in M):
             raise ValueError("M should be an iterable of integers.")
         self.M = M
 
@@ -158,7 +166,7 @@ class MultivariateSpline:
                 "basis_functions should be a single basis function or an iterable of basis_functions of the same length as M."
             )
 
-        if any(basis_function.support > m for basis_function, m in zip(self.basis_functions, self.M)):
+        if any(basis_function.support > m for basis_function, m in zip(self.basis_functions, self.M, strict=True)):
             raise RuntimeError("M must be greater than or equal to the basis function support size.")
 
         self._half_support = tuple(basis_function.support / 2 for basis_function in self.basis_functions)

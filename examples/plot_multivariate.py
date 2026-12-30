@@ -11,14 +11,13 @@ codomain values.
 """
 
 # sphinx_gallery_thumbnail_number = 4
+# sphinx_gallery_tags = ["numpy", "multivariate"]
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pyvista
-
 import splinebox
 import splinebox.multivariate
-
 
 # %%
 # Bivariate scalar surface

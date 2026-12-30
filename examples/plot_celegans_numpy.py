@@ -1,7 +1,7 @@
 """
-Tracking the Undulating Motion of C. elegans
-============================================
-This example demonstrates how to track the characteristic undulating pattern of a moving C. elegans using splinebox.
+Tracking the Undulating Motion of C. elegans with NumPy
+=======================================================
+This example demonstrates how to track the characteristic undulating pattern of a moving C. elegans using splinebox with NumPy as the array backend.
 
 Data Source: `WormSwin <https://zenodo.org/records/7456803>`_
 
@@ -16,6 +16,7 @@ Preprocessing:
 """
 
 # sphinx_gallery_thumbnail_number = 3
+# sphinx_gallery_tags = ["numpy", "2D"]
 
 import matplotlib.animation
 import matplotlib.pyplot as plt
@@ -129,7 +130,7 @@ def _update3(i):
     curvature = splines[i].curvature(t)
     normals = splines[i].normal(t)
     comb = vals + d * curvature[:, np.newaxis] * normals
-    for p, mpl_tooth in zip(ps, mpl_teeth):
+    for p, mpl_tooth in zip(ps, mpl_teeth, strict=True):
         mpl_tooth.set_data([[vals[p, 1], comb[p, 1]], [vals[p, 0], comb[p, 0]]])
     mpl_curvature.set_data(comb[:, 1], comb[:, 0])
     mpl_line.set_data(vals[:, 1], vals[:, 0])

@@ -1,11 +1,13 @@
 """
-Active Contours
-===============
+Active Contours with NumPy
+==========================
 
-This example demonstrates a basic active contours (snakes) implementation using splinebox. The goal is to segment the astronaut's head in an image by iteratively refining a spline contour.
+This example demonstrates a basic active contours (snakes) implementation using splinebox with the NumPy as the array backend.
+The goal is to segment the astronaut's head in an image by iteratively refining a spline contour.
 """
 
 # sphinx_gallery_thumbnail_number = 4
+# sphinx_gallery_tags = ["numpy", "2D"]
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -128,7 +130,7 @@ plt.imshow(img)
 plt.scatter(initial_knots[:, 1], initial_knots[:, 0], marker="x", color="black", label="initial knots")
 contours = contours[::20]
 colors = matplotlib.colormaps["viridis"](np.linspace(0, 1, len(contours)))
-for contour, color in zip(contours, colors):
+for contour, color in zip(contours, colors, strict=True):
     plt.plot(contour[:, 1], contour[:, 0], color=color, alpha=0.2)
 plt.scatter(final_knots[:, 1], final_knots[:, 0], marker="o", label="final final_knots")
 plt.plot(samples[:, 1], samples[:, 0], label="spline")

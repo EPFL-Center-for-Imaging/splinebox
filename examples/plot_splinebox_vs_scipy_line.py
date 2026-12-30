@@ -6,6 +6,7 @@ This example compares the performance of ``splinebox`` and ``scipy`` when fittin
 """
 
 # sphinx_gallery_thumbnail_number = 2
+# sphinx_gallery_tags = ["numpy", "scipy", "2D"]
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt

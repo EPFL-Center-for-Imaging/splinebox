@@ -5,11 +5,11 @@ This guide demonstrates how to convert a 3D spline curve into various types of m
 """
 
 # sphinx_gallery_thumbnail_number = 4
+# sphinx_gallery_tags = ["numpy", "3D"]
 
 import numpy as np
 import pyvista
 import splinebox
-
 
 # %%
 # 1. Constructing a Spline

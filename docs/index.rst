@@ -93,11 +93,47 @@ SplineBox
 
      <div class="grid-card">
        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" class="size-6" width="64" height="64">
+         <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 16.875h3.375m0 0h3.375m-3.375 0V13.5m0 6.75v-3.375M6.75 7.5h.008v.008H6.75V7.5Zm0 3h.008v.008H6.75v-.008Zm0 3h.008v.008H6.75v-.008Zm0 3h.008v.008H6.75v-.008Zm3-9h.008v.008h-.008V7.5Zm0 3h.008v.008h-.008v-.008Zm0 3h.008v.008h-.008v-.008Zm3-6h.008v.008h-.008V7.5Zm0 3h.008v.008h-.008v-.008Zm0 3h.008v.008h-.008v-.008Z" />
+       </svg>
+       <p>
+         <strong> Array API compatible </strong> <br/>
+         Use NumPy, PyTorch, or JAX arrays interchangeably. Backend and device are inferred from your arrays.
+         <a href="./getting_started/backends.html">Learn more →</a>
+       </p>
+     </div>
+
+     <div class="grid-card">
+       <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" class="size-6" width="64" height="64">
+         <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z" />
+       </svg>
+       <p>
+         <strong> Autodiff &amp; JIT </strong> <br/>
+         Optimize splines with PyTorch or JAX automatic differentiation and JIT compilation, and use splines
+         inside neural-network loss functions.
+         <a href="./getting_started/backends.html">Learn more →</a>
+       </p>
+     </div>
+
+     <div class="grid-card">
+       <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" class="size-6" width="64" height="64">
+         <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z" />
+         <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" />
+       </svg>
+       <p>
+         <strong> Differentiable rendering </strong> <br/>
+         Fit splines directly to images with differentiable renderers and autodiff, without prior segmentation.
+         <a href="./_auto_examples/plot_celegans_differential_rendering_jax.html">See example →</a>
+       </p>
+     </div>
+
+     <div class="grid-card">
+       <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1" stroke="currentColor" class="size-6" width="64" height="64">
          <path stroke-linecap="round" stroke-linejoin="round" d="M6 13.5V3.75m0 9.75a1.5 1.5 0 0 1 0 3m0-3a1.5 1.5 0 0 0 0 3m0 3.75V16.5m12-3V3.75m0 9.75a1.5 1.5 0 0 1 0 3m0-3a1.5 1.5 0 0 0 0 3m0 3.75V16.5m-6-9V3.75m0 3.75a1.5 1.5 0 0 1 0 3m0-3a1.5 1.5 0 0 0 0 3m0 9.75V10.5" />
        </svg>
        <p>
          <strong> Custom loss functions </strong> <br/>
          Compatibility with Python optimisation frameworks makes it easy to use custom loss functions for fitting.
+         In PyTorch and JAX, gradients flow through spline evaluation via automatic differentiation.
        </p>
      </div>
 

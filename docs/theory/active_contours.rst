@@ -177,3 +177,24 @@ Substituting these expressions into the gradient of the internal energy yields t
 
     \frac{\partial E_{internal}}{\partial c[l]_x} &= \int_0^{M-1} \frac{\partial}{\partial c[l]_x}|\mathbf{r}'(t)|^4 dt - 2c \int_0^{M-1} \frac{\partial}{\partial c[l]_x}|\mathbf{r}'(t)|^2 dt \\
                                                   &= 4\sum_{k=0}^{M-1}\sum_{m=0}^{M-1}\sum_{n=0}^{M-1} \langle c[k], c[m] \rangle c[n]_x h_1(k, m, l, n) - 4c \sum_{m=0}^{M-1}c[m]_x h_2(l, m)
+
+Automatic differentiation
+-------------------------
+
+The derivations above show how the gradient of the energy with respect to the control points can be computed analytically.
+For NumPy arrays, SplineBox provides these gradients directly through methods such as
+:meth:`splinebox.spline_curves.Spline.derivative_of_curvilinear_reparametrisation_energy_wrt_control_points`
+and :meth:`splinebox.spline_curves.Spline.derivative_of_curvature_energy_wrt_control_points`.
+
+When working with PyTorch or JAX, you do not need to implement these derivatives by hand.
+All spline operations are differentiable array operations, so ``torch.autograd`` and ``jax.grad`` compute the same gradients automatically by backpropagating through the spline evaluation and the energy.
+This also allows the spline—or any differentiable quantity derived from it—to be part of a larger loss function, including the loss used to train a neural network.
+
+See :doc:`../getting_started/backends` for details on the supported array backends and automatic differentiation.
+Complete active-contour and differential-rendering examples are available for both frameworks:
+
+- `Active Contours with NumPy <../_auto_examples/plot_active_contours_numpy.html>`_
+- `Active Contours with PyTorch <../_auto_examples/plot_active_contours_torch.html>`_
+- `Active Contours with JAX <../_auto_examples/plot_active_contours_jax.html>`_
+- `Differential Rendering with PyTorch <../_auto_examples/plot_celegans_differential_rendering_torch.html>`_
+- `Differential Rendering with JAX <../_auto_examples/plot_celegans_differential_rendering_jax.html>`_

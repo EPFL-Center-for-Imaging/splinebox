@@ -9,6 +9,7 @@ Data Used: Crop of DeepD3_Benchmark.tif
 """
 
 # sphinx_gallery_thumbnail_number = 3
+# sphinx_gallery_tags = ["numpy", "3D"]
 
 import matplotlib.animation
 import matplotlib.pyplot as plt

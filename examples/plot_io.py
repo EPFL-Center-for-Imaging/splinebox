@@ -3,6 +3,8 @@ Saving and loading splines
 --------------------------
 """
 
+# sphinx_gallery_tags = ["numpy"]
+
 import sys
 
 import numpy as np

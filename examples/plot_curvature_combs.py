@@ -7,6 +7,8 @@ Calculating curvature requires computing the second derivative, which can be sen
 Splines are particularly useful in this context because their derivatives can be computed analytically using the chain rule, resulting in smoother and more accurate curvature calculations.
 """
 
+# sphinx_gallery_tags = ["numpy", "2D"]
+
 import matplotlib.pyplot as plt
 import numpy as np
 import splinebox

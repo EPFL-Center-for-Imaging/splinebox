@@ -7,6 +7,7 @@ with a closed spline with a fixed number of control points.
 """
 
 # sphinx_gallery_thumbnail_number = 4
+# sphinx_gallery_tags = ["numpy", "scipy", "2D"]
 
 import matplotlib.pyplot as plt
 import numpy as np
