@@ -1316,6 +1316,49 @@ def test_mesh(initialised_3D_float64_spline_curve, radius, step_t, step_angle, m
                 assert V + F - E == 2
 
 
+def test_closed_line_mesh_has_no_duplicate_seam(as_xp_array, xp, request):
+    if not array_api_compat.is_numpy_namespace(xp):
+        # Currently only implemented for numpy
+        request.node.add_marker(pytest.mark.xfail)
+
+    spline = splinebox.spline_curves.Spline(M=4, basis_function=splinebox.basis_functions.B3(), closed=True)
+    spline.knots = as_xp_array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])
+
+    points, connectivity = spline.mesh(radius=None, step_t=0.5)
+
+    n_points = len(np.arange(0, spline.M, 0.5))
+    assert len(points) == n_points
+    assert len(np.unique(points, axis=0)) == n_points
+    assert connectivity.shape == (n_points, 2)
+    assert np.array_equal(connectivity[:, 0], np.arange(n_points))
+    assert np.array_equal(connectivity[:-1, 1], np.arange(1, n_points))
+    assert np.array_equal(connectivity[-1], [n_points - 1, 0])
+
+
+def test_closed_surface_and_volume_meshes_have_no_duplicate_seam_ring(as_xp_array, xp, request):
+    if not array_api_compat.is_numpy_namespace(xp):
+        # Currently only implemented for numpy
+        request.node.add_marker(pytest.mark.xfail)
+
+    spline = splinebox.spline_curves.Spline(M=4, basis_function=splinebox.basis_functions.B3(), closed=True)
+    spline.knots = as_xp_array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])
+
+    n_t = len(np.arange(0, spline.M, 0.5))
+    n_angles = len(np.arange(0, 360, 45))
+
+    surface_points, surface_connectivity = spline.mesh(
+        radius=0.2, step_t=0.5, step_angle=45, mesh_type="surface", frame="bishop"
+    )
+    assert len(surface_points) == n_t * n_angles
+    assert len(surface_connectivity) == 2 * n_t * n_angles
+
+    volume_points, volume_connectivity = spline.mesh(
+        radius=0.2, step_t=0.5, step_angle=45, mesh_type="volume", frame="bishop"
+    )
+    assert len(volume_points) == n_t * (n_angles + 1)
+    assert len(volume_connectivity) == 3 * n_t * n_angles
+
+
 def test_mesh_cap_ends_false_alias_matches_none(as_xp_array, xp, request):
     if not array_api_compat.is_numpy_namespace(xp):
         # Currently only implemented for numpy

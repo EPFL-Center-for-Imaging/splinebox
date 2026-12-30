@@ -2530,7 +2530,8 @@ class Spline:
             If None, the mesh will follow the spline without an offset. Default is None.
         step_t : float, optional
             Step size for the spline parameter `t`, controlling the resolution along
-            the curve. Smaller values increase mesh resolution. Default is 0.1.
+            the curve. Smaller values increase mesh resolution. Closed splines are
+            sampled over `[0, M)` without repeating the periodic endpoint. Default is 0.1.
         step_angle : float, optional
             Step size for the polar angle (in degrees), controlling the resolution
             around the spline. Smaller values increase mesh resolution. Default is 5.
@@ -2662,7 +2663,10 @@ class Spline:
         cap_ends = self._normalize_cap_ends(cap_ends) if mesh_type == "surface" and not self.closed else None
         end_t = self.M if self.closed else self.M - 1
         t = np.arange(0, end_t, step_t)
-        if len(t) == 0 or not np.isclose(t[-1], end_t):
+        if self.closed:
+            # t=M is the same periodic point as t=0, so omit it to avoid a duplicate seam
+            t = t[~np.isclose(t, end_t)]
+        elif len(t) == 0 or not np.isclose(t[-1], end_t):
             t = np.append(t, end_t)
         if radius is None or radius == 0:
             points = self(t)
