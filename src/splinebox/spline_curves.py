@@ -551,25 +551,29 @@ class Spline:
     def _gauss_legendre_quadrature_for_h123(self, func, kwargs):
         tvals, weights = self._quadrature_tvals_and_weights(array_api_compat.numpy, None)
         function_values = func(tvals, **kwargs)
-        res = math.fsum(function_values @ weights)
+        res = math.fsum(np.sum(function_values * weights, axis=-1))
         return res
 
     def _quadrature_tvals_and_weights(self, xp, device):
         """Gauss-Legendre quadrature nodes and weights over the spline's parameter range."""
         dtype = xp.result_type(self.control_points, xp.float32)
         upper_bound = self.M if self.closed else self.M - 1
-        segments = xp.arange(
-            0,
-            upper_bound + self.integration_segment_size / 10,
-            self.integration_segment_size,
-            device=device,
-            dtype=dtype,
+        ratio = upper_bound / self.integration_segment_size
+        nearest = round(ratio)
+        n_segments = int(nearest) if math.isclose(ratio, nearest, rel_tol=1e-12) else math.ceil(ratio)
+        segments = xp.arange(n_segments + 1, device=device, dtype=dtype) * self.integration_segment_size
+        segments = xp.minimum(
+            segments,
+            xp.asarray(upper_bound, device=device, dtype=dtype),
         )
-        node_scale = 2 / self.integration_segment_size
-        tvals = xp.expand_dims((segments[:-1] + segments[1:]) / 2, axis=1) + xp.expand_dims(
-            xp.asarray(GAUSS_LEGENDRE_QUADRATURE_POINTS, device=device, dtype=dtype) / node_scale, axis=0
+        half_widths = xp.expand_dims((segments[1:] - segments[:-1]) / 2, axis=1)
+        centers = xp.expand_dims((segments[:-1] + segments[1:]) / 2, axis=1)
+        tvals = centers + half_widths * xp.expand_dims(
+            xp.asarray(GAUSS_LEGENDRE_QUADRATURE_POINTS, device=device, dtype=dtype), axis=0
         )
-        weights = xp.asarray(GAUSS_LEGENDRE_QUADRATURE_WEIGHTS, device=device, dtype=dtype) / node_scale
+        weights = half_widths * xp.expand_dims(
+            xp.asarray(GAUSS_LEGENDRE_QUADRATURE_WEIGHTS, device=device, dtype=dtype), axis=0
+        )
         return tvals, weights
 
     def _periodicity(self, t):
@@ -990,7 +994,7 @@ class Spline:
             spline_copy = self.copy()
             spline_copy.translate(-point)
             theta = spline_copy.dtheta(tvals.flatten()).reshape(tvals.shape)
-            winding_number = xp.sum(theta @ weights)
+            winding_number = xp.sum(theta * weights)
             if xp.abs(xp.abs(winding_number) - 2 * xp.pi) < 1e-6:
                 results = _item_set(results, coord, 1, xp)
             elif xp.abs(winding_number) > 1e-6:
@@ -2182,9 +2186,7 @@ class Spline:
             # The integral int (|r'|**2 - c) dt.
             linear_term = math.fsum(np.sum((squared_speeds - c) * weights, axis=-1))
             # The gradient of the arc length with respect to the control points.
-            arc_length_gradient = np.einsum(
-                "snl,snx->lx", basis_derivatives, unit_tangents * weights[np.newaxis, :, np.newaxis]
-            )
+            arc_length_gradient = np.einsum("snl,snx->lx", basis_derivatives, unit_tangents * weights[..., np.newaxis])
 
             # The arc length enters through c = (arc length / M)**2 and the
             # normalisation by (arc length)**-4. The chain rule adds two correction

@@ -727,6 +727,33 @@ def test_curvilinear_reparametrisation_energy_gauss_legendre():
             assert np.isclose(actual, expected, rtol=1e-8)
 
 
+def test_curvilinear_reparametrisation_energy_partial_segment():
+    M = 5
+    spline = splinebox.Spline(M=M, basis_function=splinebox.B1(), closed=False, integration_segment_size=0.3)
+    spline.control_points = np.column_stack((np.arange(M), np.zeros(M)))
+
+    derivative_val = spline((M - 1) / 2 + 0.1, derivative=1)
+    c = 1.5
+    expected = (np.linalg.norm(derivative_val) ** 2 - c) ** 2 * (M - 1)
+
+    assert np.isclose(spline.curvilinear_reparametrisation_energy(c=c), expected)
+
+
+def test_quadrature_tvals_and_weights_covers_partial_final_segment(closed):
+    M = 5
+    spline = splinebox.Spline(M=M, basis_function=splinebox.B1(), closed=closed, integration_segment_size=0.3)
+    n_control_points = M if closed else M + 2 * spline.pad
+    spline.control_points = np.column_stack((np.arange(n_control_points), np.zeros(n_control_points)))
+
+    tvals, weights = spline._quadrature_tvals_and_weights(np, None)
+    upper_bound = M if closed else M - 1
+
+    assert np.isclose(np.sum(weights), upper_bound)
+    assert tvals.min() >= 0
+    assert tvals.max() <= upper_bound
+    assert tvals[-1].max() > upper_bound - 0.3
+
+
 def test_curvilinear_reparametrisation_energy_translation(
     initialised_spline_curve, translation_vector, xp, device, request
 ):
