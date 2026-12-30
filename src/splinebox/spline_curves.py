@@ -179,20 +179,9 @@ class Spline:
         padding_function=padding_function,
         integration_segment_size=0.1,
     ):
-        if basis_function.support <= M:
-            self.M = M
-        else:
-            raise RuntimeError("M must be greater than or equal to the basis function support size.")
 
-        self._cached_h1 = None
-        self._cached_h2 = None
-        self._cached_h3 = None
-
+        self.M = M
         self.basis_function = basis_function
-        self._half_support = self.basis_function.support / 2
-        # Number of additional knots used for padding the ends
-        # of an open spline
-        self._pad = math.ceil(self._half_support) - 1
         self.closed = closed
         self.control_points = control_points
         self.padding_function = padding_function
@@ -200,6 +189,10 @@ class Spline:
         self.integration_segment_size = integration_segment_size
         self._cached_segments = None
         self._cached_segment_lengths = None
+
+        self._cached_h1 = None
+        self._cached_h2 = None
+        self._cached_h3 = None
 
     def _get_control_points_xp_and_device(self):
         """
@@ -297,7 +290,7 @@ class Spline:
                     f"Non-closed splines are padded at the ends, i.e. the effective number of control points is M + 2 * (ceil(support/2) - 1). You provided {n} control points for a spline with M={self.M} and a basis function with support={self.basis_function.support}, expected {padded_M}."
                 )
         # Invalidate cached lengths
-        self._cached_segment_lengths = None
+        self._invalidate_length_cache()
         self._control_points = values
 
     @property
@@ -354,6 +347,44 @@ class Spline:
 
             self.control_points = self.basis_function.filter_symmetric(knots)
 
+    def _invalidate_geometry_caches(self):
+        """Invalidate caches that depend on the spline's parameterisation."""
+        self._cached_h1 = None
+        self._cached_h2 = None
+        self._cached_h3 = None
+        self._cached_segments = None
+        self._cached_segment_lengths = None
+
+    def _invalidate_length_cache(self):
+        """Invalidate cached values that depend on the spline's geometry."""
+        self._cached_segment_lengths = None
+
+    def _set_basis_function(self, value):
+        """Validate and apply a basis function, updating its derived parameters."""
+        if value.support > self.M:
+            raise RuntimeError("M must be greater than or equal to the basis function support size.")
+
+        control_points = getattr(self, "_control_points", None)
+        if control_points is not None:
+            if self.closed:
+                expected = self.M
+            else:
+                pad = math.ceil(value.support / 2) - 1
+                expected = self.M + 2 * pad
+            if len(control_points) != expected:
+                raise RuntimeError(
+                    f"The new basis function with support={value.support} requires {expected} control points, "
+                    f"but the spline currently has {len(control_points)}. Create a new spline or set the "
+                    "control_points to None first."
+                )
+
+        self._basis_function = value
+        self._half_support = value.support / 2
+        # Number of additional knots used for padding the ends
+        # of an open spline
+        self._pad = math.ceil(self._half_support) - 1
+        self._invalidate_geometry_caches()
+
     @property
     def basis_function(self):
         r"""
@@ -375,12 +406,7 @@ class Spline:
                 "You are trying to construct a Hermite spline using the ordinary `Spline` class. Use the `HermiteSpline` class instead."
             )
 
-        # Invalidate cached _h1, _h2, _h3
-        self._cached_h1 = None
-        self._cached_h2 = None
-        self._cached_h3 = None
-
-        self._basis_function = value
+        self._set_basis_function(value)
 
     @property
     def M(self):
@@ -393,13 +419,11 @@ class Spline:
             raise RuntimeError(
                 "M cannot be changed after the control points were set. Create a new spline or set the control_points to None first."
             )
-
-        # Invalidate cached _h1, _h2, _h3
-        self._cached_h1 = None
-        self._cached_h2 = None
-        self._cached_h3 = None
+        if hasattr(self, "_basis_function") and self._basis_function.support > M:
+            raise RuntimeError("M must be greater than or equal to the basis function support size.")
 
         self._M = M
+        self._invalidate_geometry_caches()
 
     @property
     def closed(self):
@@ -413,12 +437,8 @@ class Spline:
                 "closed cannot be changed after the control points were set. Create a new spline or set the control_points to None first."
             )
 
-        # Invalidate cached _h1, _h2, _h3
-        self._cached_h1 = None
-        self._cached_h2 = None
-        self._cached_h3 = None
-
-        self._closed = closed
+        self._closed = bool(closed)
+        self._invalidate_geometry_caches()
 
     @property
     def half_support(self):
@@ -466,6 +486,8 @@ class Spline:
                 "The integration_segment_size  has to be <= 1 to guarantee the smoothness of the spline in the integration window."
             )
         self._integration_segment_size = value
+        self._cached_segments = None
+        self._invalidate_length_cache()
 
     @property
     def _segments(self):
@@ -2988,6 +3010,7 @@ class HermiteSpline(Spline):
                 raise ValueError(
                     f"Non-closed splines are padded at the ends, i.e. the effective number of tangents is M + 2 * (ceil(support/2) - 1). You provided {n} tangents for a spline with M={self.M} and a basis function with support={self.basis_function.support}, expected {padded_M}."
                 )
+        self._invalidate_length_cache()
         self._tangents = values
 
     @property
@@ -3000,7 +3023,7 @@ class HermiteSpline(Spline):
             raise ValueError(
                 "It looks like you are trying to use a single generator to build a multigenerator spline model."
             )
-        self._basis_function = value
+        self._set_basis_function(value)
 
     def fit(self, points, boundary_condition="free"):
         if not array_api_compat.is_array_api_obj(points):

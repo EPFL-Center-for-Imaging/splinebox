@@ -52,10 +52,13 @@ def test_get_control_points_and_tangents_xp_and_device(hermite_spline_curve, coe
     assert returned_device == device
 
 
-def test_minimum_number_of_knots(basis_function):
+def test_minimum_number_of_knots(basis_function, is_hermite_basis_function):
     M = basis_function.support - 1
     with pytest.raises(RuntimeError):
-        splinebox.spline_curves.Spline(M, basis_function)
+        if is_hermite_basis_function(basis_function):
+            splinebox.spline_curves.HermiteSpline(M, basis_function)
+        else:
+            splinebox.spline_curves.Spline(M, basis_function)
 
 
 def test_call(
@@ -1392,9 +1395,16 @@ def test_protected_spline_attributes(spline_curve, coeff_gen, basis_function):
         spline.M = spline.M + 2
 
     # Check that basis_function can only be changed to basis functions with the same support
+    # and that the attributes remain unchanged when the change to the basis function is unsuccessful.
     if basis_function.support != spline.basis_function.support:
+        original_basis_function = spline.basis_function
+        original_half_support = spline.half_support
+        original_pad = spline.pad
         with pytest.raises(RuntimeError):
             spline.basis_function = basis_function
+        assert spline.basis_function == original_basis_function
+        assert spline.half_support == original_half_support
+        assert spline.pad == original_pad
     else:
         spline.basis_function = basis_function
 
@@ -1407,6 +1417,207 @@ def test_protected_spline_attributes(spline_curve, coeff_gen, basis_function):
         spline.half_support = spline.half_support + 1
     with pytest.raises(RuntimeError):
         spline.pad = spline.pad + 1
+
+
+def test_integration_segment_size_change_invalidates_caches(xp, device, closed):
+    M = 6
+    basis_function = splinebox.B3()
+    n = M if closed else M + 2 * (math.ceil(basis_function.support / 2) - 1)
+    control_points = xp.asarray(
+        [[0.0, 0.0], [0.0, 2.0], [2.0, 2.0], [2.0, 0.0], [0.0, 0.0], [0.0, 3.0], [3.0, 3.0], [3.0, 0.0]][:n],
+        device=device,
+        dtype=xp.float64,
+    )
+
+    spline = splinebox.Spline(M, basis_function, closed=closed, control_points=control_points)
+    spline.arc_length()
+
+    spline.integration_segment_size = 0.5
+    assert spline._cached_segments is None
+    assert spline._cached_segment_lengths is None
+
+    fresh_spline = splinebox.Spline(
+        M, basis_function, closed=closed, control_points=control_points, integration_segment_size=0.5
+    )
+    assert xp.allclose(spline._segments, fresh_spline._segments)
+    assert xp.allclose(spline.arc_length(), fresh_spline.arc_length())
+
+
+def test_M_change_invalidates_cached_segments(xp, device):
+    closed = True
+    basis_function = splinebox.B1()
+    spline = splinebox.Spline(8, basis_function, closed=closed)
+    spline.control_points = xp.asarray(
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 1.0], [2.0, 0.0], [3.0, 0.0], [3.0, 1.0], [4.0, 0.0]],
+        device=device,
+        dtype=xp.float64,
+    )
+    spline.arc_length()
+
+    # M cannot be changed with the control points set
+    with pytest.raises(RuntimeError):
+        spline.M = 5
+
+    # Removing the control points is necessary to be able to change M.
+    # It should invalidate the cached segment length but not the segments.
+    spline.control_points = None
+    assert spline._cached_segments is not None
+    assert spline._cached_segment_lengths is None
+
+    spline.M = 5
+    assert spline._cached_segments is None
+    assert spline._cached_segment_lengths is None
+
+    new_control_points = xp.asarray(
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 0.0], [2.0, 1.0]],
+        device=device,
+        dtype=xp.float64,
+    )
+
+    spline.control_points = new_control_points
+    fresh_spline = splinebox.Spline(spline.M, basis_function, closed=closed, control_points=new_control_points)
+
+    assert xp.allclose(spline._segments, fresh_spline._segments)
+    assert xp.allclose(spline.arc_length(), fresh_spline.arc_length())
+
+
+def test_closed_change_invalidates_cached_segments(xp, device):
+    closed = True
+    basis_function = splinebox.B1()
+    spline = splinebox.Spline(8, basis_function, closed=closed)
+    spline.control_points = xp.asarray(
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 1.0], [2.0, 0.0], [3.0, 0.0], [3.0, 1.0], [4.0, 0.0]],
+        device=device,
+        dtype=xp.float64,
+    )
+    spline.arc_length()
+
+    new_closed = not closed
+
+    # closed cannot be changed with the control points set
+    with pytest.raises(RuntimeError):
+        spline.closed = new_closed
+
+    # Removing the control points is necessary to be able to change closed.
+    # It should invalidate the cached segment length but not the segments.
+    spline.control_points = None
+    assert spline._cached_segments is not None
+    assert spline._cached_segment_lengths is None
+
+    spline.closed = new_closed
+    assert spline._cached_segments is None
+    assert spline._cached_segment_lengths is None
+
+    new_control_points = xp.asarray(
+        [[0.0, 0.0], [1.0, 2.0], [2.0, 0.0], [3.0, 2.0], [4.0, 0.0], [5.0, 2.0], [6.0, 0.0], [7.0, 2.0]],
+        device=device,
+        dtype=xp.float64,
+    )
+    spline.control_points = new_control_points
+    fresh_spline = splinebox.Spline(spline.M, basis_function, closed=new_closed, control_points=new_control_points)
+
+    assert xp.allclose(spline._segments, fresh_spline._segments)
+    assert xp.allclose(spline.arc_length(), fresh_spline.arc_length())
+
+
+def test_basis_function_change_updates_derived_state_and_caches(xp, device):
+    M = 6
+    spline = splinebox.Spline(M, splinebox.B2(), closed=False)
+    control_points = xp.asarray(
+        [[0.0, 0.0], [0.0, 2.0], [2.0, 0.0], [4.0, 2.0], [6.0, 0.0], [8.0, 2.0], [10.0, 0.0], [12.0, 2.0]],
+        device=device,
+        dtype=xp.float64,
+    )
+    spline.control_points = control_points
+    spline.arc_length()
+
+    spline.basis_function = splinebox.B3()
+
+    assert spline.half_support == 2.0
+    assert spline.pad == 1
+    assert spline._cached_segments is None
+    assert spline._cached_segment_lengths is None
+    fresh_spline = splinebox.Spline(M, splinebox.B3(), closed=False, control_points=control_points)
+    assert xp.allclose(spline._segments, fresh_spline._segments)
+    assert xp.allclose(spline.arc_length(), fresh_spline.arc_length())
+
+
+def test_basis_function_change_without_control_points_updates_padding(xp):
+    spline = splinebox.Spline(8, splinebox.B3(), closed=False)
+
+    spline.basis_function = splinebox.B1()
+
+    assert spline.half_support == 1.0
+    assert spline.pad == 0
+
+
+def test_invalid_basis_function_change_doesnt_change_spline_state(xp, device):
+    M = 8
+    spline = splinebox.Spline(M, splinebox.B3(), closed=False)
+    control_points = xp.asarray(
+        [
+            [0.0, 0.0],
+            [1.0, 1.0],
+            [2.0, 0.0],
+            [3.0, 1.0],
+            [4.0, 0.0],
+            [5.0, 1.0],
+            [6.0, 0.0],
+            [7.0, 1.0],
+            [8.0, 0.0],
+            [9.0, 1.0],
+        ],
+        device=device,
+        dtype=xp.float64,
+    )
+    spline.control_points = control_points
+    original_length = spline.arc_length()
+    original_segments = spline._cached_segments
+    original_segment_lens = spline._cached_segment_lengths
+
+    # Cannot be changed because the control points are set and B1 has a different support.
+    with pytest.raises(RuntimeError):
+        spline.basis_function = splinebox.B1()
+
+    assert spline.basis_function == splinebox.B3()
+    assert spline.half_support == 2.0
+    assert spline.pad == 1
+    assert xp.allclose(spline._cached_segments, original_segments)
+    assert xp.allclose(spline._cached_segment_lengths, original_segment_lens)
+    assert xp.allclose(spline.arc_length(), original_length)
+
+
+def test_tangent_change_invalidates_segment_lengths(xp, device, closed):
+    M = 6
+    basis_function = splinebox.CubicHermite()
+    n = M if closed else M + 2 * (math.ceil(basis_function.support / 2) - 1)
+    control_points = xp.asarray(
+        [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [3.0, 1.0], [4.0, 0.0], [5.0, 1.0], [6.0, 0.0], [7.0, 1.0]][:n],
+        device=device,
+        dtype=xp.float64,
+    )
+    tangents = xp.asarray(
+        [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]][:n],
+        device=device,
+        dtype=xp.float64,
+    )
+    spline = splinebox.HermiteSpline(M, basis_function, closed=closed, control_points=control_points, tangents=tangents)
+    old_length = spline.arc_length()
+    assert spline._cached_segments is not None
+    assert spline._cached_segment_lengths is not None
+
+    new_tangents = 5.0 * tangents
+    spline.tangents = new_tangents
+    assert spline._cached_segments is not None
+    # Cache lengths are invalidate when the tangents are changed
+    assert spline._cached_segment_lengths is None
+
+    fresh_spline = splinebox.HermiteSpline(
+        M, basis_function, closed=closed, control_points=control_points, tangents=new_tangents
+    )
+
+    assert not xp.allclose(old_length, fresh_spline.arc_length())
+    assert xp.allclose(spline.arc_length(), fresh_spline.arc_length())
 
 
 def test_single_value_input_basis_matrix(initialised_spline_curve, is_hermite_spline, single_value_t, xp, dtype):
